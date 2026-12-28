@@ -134,6 +134,8 @@ class FtConnectTransport(
             "good", "valid", "inrange", "in_range", "in-range",
             "level", "on", "off", "null", "no_error", "noerror"
         )
+        const val ANGLE_DROP_WARNING_TEXT =
+            "TSから角度データが途絶えています（チルトエラー・整準・FTConnect画面を確認してください）"
     }
 
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 128)
@@ -221,8 +223,12 @@ class FtConnectTransport(
     @Volatile private var lastKnownPrismLocked: Boolean? = null
     @Volatile private var lastLoggedAutoLockRaw: String? = null
     @Volatile private var lastTargetSwitchAtMs: Long = 0L
+    @Volatile private var lastObserveStopAtMs: Long = 0L
     @Volatile private var lastLinkDownAtMs: Long = 0L
     @Volatile private var lastDisconnectAtMs: Long = 0L
+    @Volatile private var angleDropSinceMs: Long = 0L
+    @Volatile private var angleDropCount: Int = 0
+    @Volatile private var angleDropWarned: Boolean = false
 
     private fun clearCachedTrackingSample() {
         lastTrackingSample = null
@@ -329,6 +335,9 @@ class FtConnectTransport(
             serviceReportedAutolockOn = false
             lastKnownPrismLocked = null
             lastLoggedAutoLockRaw = null
+            angleDropSinceMs = 0L
+            angleDropCount = 0
+            angleDropWarned = false
             observeEpoch.incrementAndGet()
             pendingResponses.values.forEach { it.cancel() }
             pendingResponses.clear()
@@ -1092,8 +1101,36 @@ class FtConnectTransport(
                         observeChannel?.trySend(IpcResponse(arg1, arg2, data))
                     }
                 }
+                val anglesValid = isValidFtAnglePair(monHa, monVa)
+                val hasBothAngles = monHa.isFinite() && monVa.isFinite() && anglesValid
+                if (hasBothAngles) {
+                    if (angleDropWarned) {
+                        emitJsonEvent("ft_log") {
+                            put("message", "IPC 10810 角度データの受信が回復しました")
+                        }
+                        emitJsonEvent("angle_resumed") {
+                            put("warningText", ANGLE_DROP_WARNING_TEXT)
+                        }
+                    }
+                    angleDropSinceMs = 0L
+                    angleDropCount = 0
+                    angleDropWarned = false
+                } else if (isConnected && isMonitoringActive && !isSearching && !isRotating && !isObserving) {
+                    if (angleDropSinceMs == 0L) {
+                        angleDropSinceMs = nowMs
+                    }
+                    angleDropCount += 1
+                    if (!angleDropWarned && angleDropCount >= 3 && nowMs - angleDropSinceMs >= 3500L) {
+                        angleDropWarned = true
+                        emitJsonEvent("ft_log") {
+                            put("message", "IPC 10810 角度欠落が継続 (${nowMs - angleDropSinceMs}ms, count=$angleDropCount) -> 警告表示")
+                        }
+                        emitJsonEvent("warning") {
+                            put("message", ANGLE_DROP_WARNING_TEXT)
+                        }
+                    }
+                }
                 emitJsonEvent("monitoring") {
-                    val anglesValid = isValidFtAnglePair(monHa, monVa)
                     if (anglesValid && monHa.isFinite()) put("haRad", monHa)
                     if (anglesValid && isValidFtVa(monVa)) put("vaRad", monVa)
                     if (trackingActiveNow && monHasSd) put("sd", monSd)
@@ -1346,6 +1383,9 @@ class FtConnectTransport(
                 serviceReportedAutolockOn = false
                 lastKnownPrismLocked = null
                 lastLoggedAutoLockRaw = null
+                angleDropSinceMs = 0L
+                angleDropCount = 0
+                angleDropWarned = false
                 observeEpoch.incrementAndGet()
                 searchEpoch.incrementAndGet()
                 observeChannel?.close()
@@ -1591,6 +1631,10 @@ class FtConnectTransport(
 
         lastLinkDownAtMs = 0L
         lastDisconnectAtMs = 0L
+        lastObserveStopAtMs = 0L
+        angleDropSinceMs = 0L
+        angleDropCount = 0
+        angleDropWarned = false
         isConnected = true
         settingsLoadedFromService = false
         settingsCommitted = false
@@ -2062,6 +2106,10 @@ class FtConnectTransport(
                 val unlockId = if (cachedTargetType == 1) 0 else {
                     if (cachedActiveTargetId > 0) cachedActiveTargetId else cachedPrismTargetId
                 }
+                if (wasLocked || prevLock != 0 || serviceReportedAutolockOn) {
+                    // Brief settle after SET_LOCK_MODE(0) so S5 finishes leaving autolock before 10210(lock=0)
+                    kotlinx.coroutines.delay(150)
+                }
                 var unlockRes = runCatching {
                     sendSettingParamRaw(
                         cachedTargetType,
@@ -2075,7 +2123,7 @@ class FtConnectTransport(
                 var unlockOk = unlockRes?.let { readResultFlag(it, "set_parameter_result", "result") } ?: false
                 if (!unlockOk && isConnected) {
                     // Retry once after brief settle if FTConnect was still finishing a prior stop/unlock command
-                    kotlinx.coroutines.delay(180)
+                    kotlinx.coroutines.delay(320)
                     unlockRes = runCatching {
                         sendSettingParamRaw(
                             cachedTargetType,
@@ -2211,13 +2259,63 @@ class FtConnectTransport(
         // Only send OBSERVE_STOP(10520) when an observation shot was actually in flight;
         // avoids spurious observe_stop_result=false collisions during search cancel / TRK stop.
         if (isConnected && wasObserving) {
+            lastObserveStopAtMs = System.currentTimeMillis()
             runCatching {
                 requestRawIpc(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 1200)
             }
+            lastObserveStopAtMs = System.currentTimeMillis()
         }
         isJoystickActive = false
         activeJoystickDir = Int.MIN_VALUE
         activeJoystickSpeed = Int.MIN_VALUE
+    }
+
+    private suspend fun waitObserveStopSettleLocked(minSettleMs: Long = 550L) {
+        val lastStop = lastObserveStopAtMs
+        if (lastStop <= 0L) return
+        val elapsed = System.currentTimeMillis() - lastStop
+        if (elapsed in 0L until minSettleMs) {
+            kotlinx.coroutines.delay(minSettleMs - elapsed)
+        }
+    }
+
+    /**
+     * Read-only MSG_GET_SETTING_PARAM(10200) probe executed when OBSERVE(10500) times out
+     * without returning any error packet, so any hidden tilt/error fields are logged and surfaced.
+     */
+    private suspend fun probeTiltOrErrorFromSettingsLocked(): String? {
+        if (!isConnected) return null
+        val res = runCatching {
+            requestRawIpc(MSG_GET_SETTING_PARAM, MSG_GET_SETTING_PARAM_RESPONSE, null, 1200)
+        }.getOrNull() ?: return null
+        val err = readErrorMessageCompat(res.data)
+        val extra = JSONObject().also { appendExtraTiltAndErrorFields(it, res.arg1, res.arg2, res.data) }
+        val extraErr = extra.optString("error", "").takeIf { it.isNotEmpty() }
+        val resolvedErr = err ?: extraErr
+        val errCode = if (extra.has("errorCode")) extra.optInt("errorCode", 0) else 0
+        val hasTilt = extra.optBoolean("tiltOutOfRange", false) ||
+            extra.optString("extraTilt", "").isNotEmpty() ||
+            extra.optString("extraState", "").isNotEmpty() ||
+            isTiltErrorText(resolvedErr) ||
+            isTiltErrorCode(errCode) ||
+            isTiltErrorCode(res.arg1) ||
+            isTiltErrorCode(res.arg2)
+        if (!resolvedErr.isNullOrEmpty() || hasTilt || errCode != 0) {
+            val msg = when {
+                !resolvedErr.isNullOrEmpty() -> resolvedErr
+                hasTilt -> "チルト補償範囲外エラー（要整準）"
+                else -> "FTConnectエラー (コード: $errCode)"
+            }
+            emitJsonEvent("ft_error") {
+                put("what", MSG_GET_SETTING_PARAM_RESPONSE)
+                if (errCode != 0) put("errorCode", errCode)
+                put("message", msg)
+                if (hasTilt) put("tiltOutOfRange", true)
+                appendExtraTiltAndErrorFields(this, res.arg1, res.arg2, res.data)
+            }
+            return msg
+        }
+        return null
     }
 
     private suspend fun awaitObserveShot(
@@ -2700,7 +2798,12 @@ class FtConnectTransport(
                         emitJsonEvent("ft_log") {
                             put("message", "IPC OBSERVE what=$what タイムアウト(${timeoutMs}ms) -> STOP後にmonitoring=${if (retryMonitoringOn) "ON" else "OFF"}で即再試行")
                         }
+                        lastObserveStopAtMs = System.currentTimeMillis()
                         runCatching { requestRawIpc(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 800) }
+                        lastObserveStopAtMs = System.currentTimeMillis()
+                        probeTiltOrErrorFromSettingsLocked()?.let { probedErr ->
+                            throw IllegalStateException(probedErr)
+                        }
                         if (!withDistance) {
                             throw IllegalStateException("FTConnect 測角応答タイムアウト")
                         }
@@ -2719,9 +2822,14 @@ class FtConnectTransport(
                         kotlinx.coroutines.delay(250)
                         if (observeEpoch.get() != myObserveEpoch) throw CancellationException("観測を中止しました")
                         awaitObserveShot(what, withDistance, retryTimeoutMs, myObserveEpoch, isRetry = true) ?: run {
+                            lastObserveStopAtMs = System.currentTimeMillis()
                             runCatching { requestRawIpc(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 800) }
+                            lastObserveStopAtMs = System.currentTimeMillis()
                             if (observeEpoch.get() != myObserveEpoch) throw CancellationException("観測を中止しました")
-                            throw IllegalStateException("FTConnect 精密測距(10500)が応答しませんでした (FTConnect・TS本体の状態と視準を確認してください)")
+                            probeTiltOrErrorFromSettingsLocked()?.let { probedErr ->
+                                throw IllegalStateException(probedErr)
+                            }
+                            throw IllegalStateException("FTConnect 精密測距(10500)が応答しませんでした (FTConnect画面のエラー・チルト状態と視準を確認してください)")
                         }
                     }
                 } catch (_: CancellationException) {
@@ -2755,7 +2863,9 @@ class FtConnectTransport(
                 if (needsRetry) {
                     retried = true
                     retryMonitoringOn = if (explicitReject) !attempt1MonitoringOn else attempt1MonitoringOn
+                    lastObserveStopAtMs = System.currentTimeMillis()
                     runCatching { requestRawIpc(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 800) }
+                    lastObserveStopAtMs = System.currentTimeMillis()
                     if (cachedTargetLockMode != 0) {
                         runCatching {
                             requestRawIpc(MSG_PRISM_WORKINGMODE_FIX, MSG_PRISM_WORKINGMODE_FIX_RESPONSE, null, 1200)
@@ -2771,9 +2881,11 @@ class FtConnectTransport(
                     if (observeEpoch.get() != myObserveEpoch) throw CancellationException("観測を中止しました")
                     ipcRes = try {
                         awaitObserveShot(what, withDistance, retryTimeoutMs, myObserveEpoch, isRetry = true) ?: run {
+                            lastObserveStopAtMs = System.currentTimeMillis()
                             runCatching { requestRawIpc(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 800) }
+                            lastObserveStopAtMs = System.currentTimeMillis()
                             if (observeEpoch.get() != myObserveEpoch) throw CancellationException("観測を中止しました")
-                            throw IllegalStateException("FTConnect 精密測距(10500)が応答しませんでした (FTConnect・TS本体の状態と視準を確認してください)")
+                            throw IllegalStateException("FTConnect 精密測距(10500)が応答しませんでした (FTConnect画面のエラー・チルト状態と視準を確認してください)")
                         }
                     } catch (_: CancellationException) {
                         throw CancellationException("観測を中止しました")
@@ -3852,6 +3964,7 @@ class FtConnectTransport(
         stopActiveJoystickLocked()
         val wasTracking = pauseTrackingForConfigLocked()
         pauseMonitoringLocked()
+        waitObserveStopSettleLocked()
         try {
             emitJsonEvent("ft_log") {
                 put("message", "IPC TX SET_LOCK_MODE lockMode=$lockMode (cached=$cachedTargetLockMode targetType=$cachedTargetType targetId=$cachedActiveTargetId committed=$settingsCommitted)")
@@ -3937,6 +4050,7 @@ class FtConnectTransport(
         stopActiveJoystickLocked()
         val wasTracking = pauseTrackingForConfigLocked()
         pauseMonitoringLocked()
+        waitObserveStopSettleLocked()
         try {
             val resolvedTargetId = if (targetType == 1) {
                 if (activeTargetId > 0) activeTargetId else cachedActiveTargetId

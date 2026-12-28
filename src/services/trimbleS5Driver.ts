@@ -1960,6 +1960,16 @@ export class TrimbleS5Driver {
           this.log('SYS', text);
           this.emitTelemetry();
         }
+      } else if (type === 'angle_resumed') {
+        const warnText = typeof ev.warningText === 'string' ? ev.warningText : '';
+        if (
+          this.telemetry.lastWarning &&
+          (!warnText || this.telemetry.lastWarning === warnText) &&
+          this.telemetry.lastWarning.includes('角度データが途絶')
+        ) {
+          this.telemetry.lastWarning = undefined;
+          this.emitTelemetry();
+        }
       }
     };
   }
@@ -3574,6 +3584,8 @@ export class TrimbleS5Driver {
     const prevTargetType = this.ftConnectActiveTargetType;
     const prevPreDrTarget = this.preDrFtConnectTargetType;
     const prevTargetKind = this.telemetry.targetKind;
+    const prevStdPaused = this.stdPausedTrackingMode;
+    const prevStdPausedHadLock = this.stdPausedHadLock;
     this.telemetry.edmMode = mode;
     if (mode === 'DR') {
       if (prevEdm !== 'DR') {
@@ -3583,6 +3595,8 @@ export class TrimbleS5Driver {
           this.desiredNonDrTargetKind = prevTargetKind;
         }
       }
+      this.stdPausedTrackingMode = null;
+      this.stdPausedHadLock = false;
       this.telemetry.trackingMode = 'MANUAL';
       this.telemetry.prismLocked = false;
       this.ftConnectActiveTargetType = 1;
@@ -3591,6 +3605,19 @@ export class TrimbleS5Driver {
       if (prevEdm === 'DR') {
         this.telemetry.trackingMode = prevPreDr ?? 'MANUAL';
         this.preDrTrackingMode = null;
+      } else if (
+        mode === 'FSTD' &&
+        prevTracking === 'MANUAL' &&
+        this.stdPausedTrackingMode &&
+        this.stdPausedTrackingMode !== 'MANUAL'
+      ) {
+        this.telemetry.trackingMode = this.stdPausedTrackingMode;
+        this.trackingExplicitByUser = true;
+        this.stdPausedTrackingMode = null;
+        this.stdPausedHadLock = false;
+      } else if (mode === 'FSTD' || mode === 'TRK') {
+        this.stdPausedTrackingMode = null;
+        this.stdPausedHadLock = false;
       }
       if (this.ftConnectActiveTargetType === 1) {
         this.ftConnectActiveTargetType = this.preDrFtConnectTargetType;
@@ -3809,6 +3836,8 @@ export class TrimbleS5Driver {
         this.ftConnectActiveTargetType = prevTargetType;
         this.preDrFtConnectTargetType = prevPreDrTarget;
         this.telemetry.targetKind = prevTargetKind;
+        this.stdPausedTrackingMode = prevStdPaused;
+        this.stdPausedHadLock = prevStdPausedHadLock;
         this.telemetry.lastWarning = `EDM/ターゲット切替失敗: ${msg}`;
         this.log('SYS', `FTConnect EDM切替エラー: ${msg}`);
       } finally {
@@ -6000,9 +6029,32 @@ export class TrimbleS5Driver {
   public measureSingle(options?: {holdTrackingRestore?: boolean}): Promise<S5Telemetry> {
     if (this.measureChain) return this.measureChain;
     const holdRestore = Boolean(options?.holdTrackingRestore);
-    const p = this.measureSingleImpl(options)
+    const reqEdmSeqAtStart = this.pendingFtEdmReqSeq;
+    const implPromise = this.measureSingleImpl(options);
+    const myToken = this.measureToken;
+    const p = implPromise
       .then(async (res) => {
         if (!holdRestore && this.stdPausedTrackingMode) {
+          const wasAborted =
+            myToken === this.measureAbortedToken ||
+            res.lastMeasureError === '観測を中止しました' ||
+            res.lastMeasureError === '連続測距を停止しました';
+          if (wasAborted && this.measureAbortedSilent) {
+            return res;
+          }
+          if (wasAborted && this.mode === 'android_ftconnect') {
+            await new Promise((r) => setTimeout(r, 600));
+            if (
+              !this.stdPausedTrackingMode ||
+              this.telemetry.isMeasuring ||
+              this.measureToken !== myToken ||
+              this.pendingFtEdmReqSeq !== reqEdmSeqAtStart ||
+              this.telemetry.edmMode !== 'STD' ||
+              this.telemetry.targetKind === 'sheet'
+            ) {
+              return res;
+            }
+          }
           const savedErr = res.lastMeasureError;
           await this.restoreTrackingAfterStdRecord();
           const latest = this.getTelemetry();

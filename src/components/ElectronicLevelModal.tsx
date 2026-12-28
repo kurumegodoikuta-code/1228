@@ -726,7 +726,7 @@ export const ElectronicLevelModal: React.FC<ElectronicLevelModalProps> = ({
                     </span>
                   </div>
                   <p className="text-[11px] leading-relaxed font-medium">
-                    FTConnect IPC仕様上、X/Y秒数の連続値（0x64生データ）は外部公開されませんが、チルト範囲超過・補償器エラー発生時は即時に赤色警告・アラームを発報し、整準回復で自動解除します。
+                    FTConnect IPC仕様上、X/Y秒数の連続値（0x64生データ）は外部公開されません。エラー応答・角度データの継続欠落（3.5秒以上）・10500無応答時は警告を表示します。
                   </p>
                   {telemetry.lastWarning && status.level === 'error' && (
                     <div className="rounded-lg bg-white/90 border border-red-200 px-2.5 py-1.5 text-[11px] font-bold text-red-800">
