@@ -1,4 +1,5 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
+import {createPortal} from 'react-dom';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -137,6 +138,14 @@ interface ElectronicFieldbookPanelProps {
     obsMode: 'HV' | 'HD' | 'SD';
     preMeasured?: {meas1: S5Telemetry; meas2?: S5Telemetry};
   }) => Promise<RawObservation | undefined>;
+  onUpdateObservation?: (
+    obsId: string,
+    patch: {targetName: string; code: string; boundaryMarker?: string; note?: string}
+  ) => void;
+  onUpdatePointMeta?: (
+    pointId: string,
+    patch: {name: string; code: string; boundaryMarker?: string; note?: string}
+  ) => void;
   onMoveSimPrism: (x: number, y: number) => void;
   observations?: RawObservation[];
   onTurnToPoint?: (pt: SurveyPoint) => void;
@@ -192,6 +201,8 @@ export const ElectronicFieldbookPanel: React.FC<ElectronicFieldbookPanelProps> =
   onSaveRoundRecord,
   onPreviewSinglePoint,
   onStoreSinglePoint,
+  onUpdateObservation,
+  onUpdatePointMeta,
   onMoveSimPrism,
   observations = [],
   onTurnToPoint,
@@ -328,10 +339,15 @@ export const ElectronicFieldbookPanel: React.FC<ElectronicFieldbookPanelProps> =
   const [pendingEntry, setPendingEntry] = useState<{
     entry: RoundObservationEntry;
     mode: 'confirm' | 'auto1s';
+    pausedAuto?: boolean;
+    savedEntryRef?: RoundObservationEntry;
   } | null>(null);
   const [singleResultModal, setSingleResultModal] = useState<{
     preview: PreviewMeasureResult;
     mode: 'confirm' | 'auto1s';
+    storedObsId?: string;
+    storedPointId?: string;
+    pausedAuto?: boolean;
     pointName: string;
     code: string;
     boundaryMarker?: string;
@@ -346,6 +362,7 @@ export const ElectronicFieldbookPanel: React.FC<ElectronicFieldbookPanelProps> =
 
   useEffect(() => {
     if (!onShowTopNotice || !notice) return;
+    if (/タイムアウト|timeout|応答しませんでした|応答なし|10500.*応答/i.test(notice)) return;
     const isErr =
       notice.includes('エラー') || notice.includes('失敗') || notice.includes('中止');
     onShowTopNotice(notice, isErr ? 'error' : 'ok', isErr ? 3500 : 2600);
@@ -364,6 +381,63 @@ export const ElectronicFieldbookPanel: React.FC<ElectronicFieldbookPanelProps> =
       window.clearTimeout(autoCloseTimerRef.current);
       autoCloseTimerRef.current = null;
     }
+  };
+
+  const pauseSingleAutoClose = () => {
+    clearAutoCloseTimer();
+    setSingleResultModal((prev) =>
+      prev && prev.mode === 'auto1s' && !prev.pausedAuto ? {...prev, pausedAuto: true} : prev
+    );
+  };
+
+  const pauseRoundAutoClose = () => {
+    clearAutoCloseTimer();
+    setPendingEntry((prev) =>
+      prev && prev.mode === 'auto1s' && !prev.pausedAuto ? {...prev, pausedAuto: true} : prev
+    );
+  };
+
+  const handleSaveAutoSingleResult = () => {
+    if (!singleResultModal) return;
+    const finalName = singleResultModal.pointName.trim() || singleResultModal.preview.pointName;
+    const finalCode = singleResultModal.code.trim() || '単回観測';
+    const finalBoundary = singleResultModal.boundaryMarker?.trim() || undefined;
+    const finalNote = singleResultModal.note?.trim() || undefined;
+    clearAutoCloseTimer();
+    if (singleResultModal.storedObsId && onUpdateObservation) {
+      onUpdateObservation(singleResultModal.storedObsId, {
+        targetName: finalName,
+        code: finalCode,
+        boundaryMarker: finalBoundary,
+        note: finalNote,
+      });
+    } else if (singleResultModal.storedPointId && onUpdatePointMeta) {
+      onUpdatePointMeta(singleResultModal.storedPointId, {
+        name: finalName,
+        code: finalCode,
+        boundaryMarker: finalBoundary,
+        note: finalNote,
+      });
+    }
+    setSingleResultModal(null);
+    setNotice(`${finalName} を更新しました`);
+  };
+
+  const handleSaveAutoRoundEntry = () => {
+    if (!pendingEntry) return;
+    const targetRef = pendingEntry.savedEntryRef;
+    const updatedEntry: RoundObservationEntry = {
+      ...pendingEntry.entry,
+      targetName: pendingEntry.entry.targetName.trim() || targetName.trim() || 'T-1',
+      code: pendingEntry.entry.code?.trim() || undefined,
+      boundaryMarker: pendingEntry.entry.boundaryMarker?.trim() || undefined,
+    };
+    clearAutoCloseTimer();
+    if (targetRef) {
+      setCurrentEntries((prev) => prev.map((item) => (item === targetRef ? updatedEntry : item)));
+    }
+    setPendingEntry(null);
+    setNotice(`${updatedEntry.targetName} を更新しました`);
   };
 
   useEffect(() => {
@@ -565,6 +639,21 @@ export const ElectronicFieldbookPanel: React.FC<ElectronicFieldbookPanelProps> =
           );
           const nextName = advanceTargetNameAfterSingle(resolvedName);
           const latestTel = getLatestTelemetry?.() ?? telemetryRef.current;
+          const initSingleCode = stored.code || '単回観測';
+          const parsedSingleCode = parseFeatureCode(
+            initSingleCode,
+            activeFeatureCodes,
+            featureCodeDetails
+          );
+          setSingleCodeCustom(
+            Boolean(initSingleCode && !parsedSingleCode.isPresetBase) || initSingleCode === '任意'
+          );
+          setSingleBoundaryCustom(
+            Boolean(
+              stored.boundaryMarker &&
+                !activeBoundaryMarkerPresets.includes(stored.boundaryMarker)
+            ) || stored.boundaryMarker === 'その他'
+          );
           setSingleResultModal({
             preview: {
               pointName: stored.targetName,
@@ -575,14 +664,18 @@ export const ElectronicFieldbookPanel: React.FC<ElectronicFieldbookPanelProps> =
               meas1: latestTel,
             },
             mode: 'auto1s',
+            storedObsId: stored.id,
+            storedPointId: stored.pointId,
+            pausedAuto: false,
             pointName: stored.targetName,
-            code: stored.code || '単回観測',
+            code: initSingleCode,
             boundaryMarker: stored.boundaryMarker,
+            note: stored.note,
           });
           autoCloseTimerRef.current = window.setTimeout(() => {
             setSingleResultModal(null);
             autoCloseTimerRef.current = null;
-          }, 1000);
+          }, 2000);
           setNotice(
             verifyRes
               ? `単回観測: ${resolvedName} を記録 (${verifyRes})${nextName ? ` → 次点 ${nextName}` : ''}`
@@ -762,26 +855,41 @@ export const ElectronicFieldbookPanel: React.FC<ElectronicFieldbookPanelProps> =
       };
 
       if (obsResultAutoClose1s) {
+        const initRoundCode = note || '対回観測';
+        const savedEntry: RoundObservationEntry = {
+          ...entry,
+          code: initRoundCode,
+        };
         const verifyRes = formatVerifyResidualFromCoord(
-          entry.targetName,
-          entry.targetX,
-          entry.targetY,
-          entry.targetZ
+          savedEntry.targetName,
+          savedEntry.targetX,
+          savedEntry.targetY,
+          savedEntry.targetZ
         );
-        setCurrentEntries((prev) => [...prev, entry]);
-        const nextName = advanceTargetNameAfterRound(entry);
+        setCurrentEntries((prev) => [...prev, savedEntry]);
+        const nextName = advanceTargetNameAfterRound(savedEntry);
         setNotice(
           verifyRes
-            ? `${entry.targetName} 第${entry.roundNumber}対回を記録 (${verifyRes})${nextName ? ` → 次点 ${nextName}` : ''}`
+            ? `${savedEntry.targetName} 第${savedEntry.roundNumber}対回を記録 (${verifyRes})${nextName ? ` → 次点 ${nextName}` : ''}`
             : nextName
-            ? `${entry.targetName} 第${entry.roundNumber}対回を記録しました (較差 ${entry.dHzSec}″) → 次点 ${nextName}`
-            : `${entry.targetName} 第${entry.roundNumber}/${requiredRounds}対回を記録しました (較差 ${entry.dHzSec}″)`
+            ? `${savedEntry.targetName} 第${savedEntry.roundNumber}対回を記録しました (較差 ${savedEntry.dHzSec}″) → 次点 ${nextName}`
+            : `${savedEntry.targetName} 第${savedEntry.roundNumber}/${requiredRounds}対回を記録しました (較差 ${savedEntry.dHzSec}″)`
         );
-        setPendingEntry({entry, mode: 'auto1s'});
+        setRoundCodeCustom(
+          Boolean(initRoundCode && !activeFeatureCodes.includes(initRoundCode)) ||
+            initRoundCode === '任意'
+        );
+        setRoundBoundaryCustom(false);
+        setPendingEntry({
+          entry: savedEntry,
+          mode: 'auto1s',
+          pausedAuto: false,
+          savedEntryRef: savedEntry,
+        });
         autoCloseTimerRef.current = window.setTimeout(() => {
           setPendingEntry(null);
           autoCloseTimerRef.current = null;
-        }, 1000);
+        }, 2000);
         return;
       }
 
@@ -1265,7 +1373,9 @@ export const ElectronicFieldbookPanel: React.FC<ElectronicFieldbookPanelProps> =
               className="h-full border-x-0 rounded-none"
             />
           </div>
-          {!onShowTopNotice && notice && (
+          {!onShowTopNotice &&
+            notice &&
+            !/タイムアウト|timeout|応答しませんでした|応答なし|10500.*応答/i.test(notice) && (
             <div className="absolute bottom-2 left-3 right-24 z-30 px-3 py-1.5 rounded-xl bg-emerald-50/95 border border-emerald-300 text-emerald-800 text-xs font-bold flex items-center gap-1.5 shadow-md pointer-events-none">
               <CheckCircle2 className="w-4 h-4 shrink-0" />
               <span className="truncate">{notice}</span>
@@ -1731,7 +1841,9 @@ export const ElectronicFieldbookPanel: React.FC<ElectronicFieldbookPanelProps> =
             </button>
           )}
 
-          {!onShowTopNotice && notice && (
+          {!onShowTopNotice &&
+            notice &&
+            !/タイムアウト|timeout|応答しませんでした|応答なし|10500.*応答/i.test(notice) && (
             <div className="absolute bottom-3 left-4 right-4 z-20 px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-700 text-xs font-bold flex items-center gap-1.5 shadow-md pointer-events-none">
               <CheckCircle2 className="w-4 h-4 shrink-0" />
               <span>{notice}</span>
@@ -1898,27 +2010,41 @@ export const ElectronicFieldbookPanel: React.FC<ElectronicFieldbookPanelProps> =
       )}
 
       {/* Single Observation Result Confirmation Modal (HA / VA / SD / HD only) */}
-      {singleResultModal && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-900/45 flex items-center justify-center p-4"
-          onClick={() => {
-            if (singleResultModal.mode === 'auto1s') {
-              clearAutoCloseTimer();
-              setSingleResultModal(null);
-            }
-          }}
-        >
+      {singleResultModal &&
+        typeof document !== 'undefined' &&
+        createPortal(
           <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm rounded-xl bg-white border border-slate-200 text-slate-900 shadow-2xl overflow-hidden"
+            className="fixed inset-0 z-[80] bg-slate-900/50 flex items-center justify-center p-3 pt-safe pb-safe"
+            onClick={() => {
+              if (singleResultModal.mode === 'auto1s' && !singleResultModal.pausedAuto) {
+                clearAutoCloseTimer();
+                setSingleResultModal(null);
+              }
+            }}
           >
-            <div className="bg-slate-50 px-4 py-2.5 border-b border-slate-200 flex items-center justify-between">
-              <span className="font-bold text-sm text-slate-900">観測結果確認</span>
-              <span className="font-mono font-extrabold text-sm text-[#92400E]">
-                {singleResultModal.pointName}
-              </span>
-            </div>
-            <div className="p-3.5 space-y-2.5 text-xs max-h-[82dvh] overflow-y-auto">
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm md:max-w-lg max-h-[min(88dvh,760px)] flex flex-col rounded-xl bg-white border border-slate-200 text-slate-900 shadow-2xl overflow-hidden"
+            >
+              <div className="shrink-0 bg-slate-50 px-4 py-2.5 border-b border-slate-200 flex items-center justify-between gap-2">
+                <span className="font-bold text-sm text-slate-900 flex items-center gap-1.5 min-w-0">
+                  <span className="truncate">観測結果確認</span>
+                  {singleResultModal.mode === 'auto1s' && !singleResultModal.pausedAuto && (
+                    <span className="px-1.5 py-0.5 rounded bg-amber-100 border border-[#CA8A04] text-[10px] font-bold text-[#78350F] whitespace-nowrap">
+                      2秒で自動消去
+                    </span>
+                  )}
+                  {singleResultModal.pausedAuto && (
+                    <span className="px-1.5 py-0.5 rounded bg-sky-100 border border-sky-300 text-[10px] font-bold text-sky-900 whitespace-nowrap">
+                      編集中
+                    </span>
+                  )}
+                </span>
+                <span className="font-mono font-extrabold text-sm text-[#92400E] shrink-0">
+                  {singleResultModal.pointName}
+                </span>
+              </div>
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y p-3.5 space-y-2.5 text-xs">
               <div className="rounded-lg bg-slate-50 border border-slate-200 divide-y divide-slate-200 font-mono tabular-nums">
                 <div className="px-3 py-1.5 flex items-center justify-between">
                   <span className="font-sans font-bold text-slate-600">水平角 (HA)</span>
@@ -1946,7 +2072,7 @@ export const ElectronicFieldbookPanel: React.FC<ElectronicFieldbookPanelProps> =
                 </div>
               </div>
 
-              {singleResultModal.mode === 'confirm' && (() => {
+              {(() => {
                 const parsedCode = parseFeatureCode(
                   singleResultModal.code,
                   activeFeatureCodes,
@@ -1966,7 +2092,18 @@ export const ElectronicFieldbookPanel: React.FC<ElectronicFieldbookPanelProps> =
                   (!bmRaw || activeBoundaryMarkerPresets.includes(bmRaw));
                 const bmSelectVal = bmPresetMatch ? bmRaw : 'その他';
                 return (
-                  <div className="rounded-lg bg-amber-50/70 border border-amber-200 p-2.5 space-y-2">
+                  <div
+                    onMouseDownCapture={pauseSingleAutoClose}
+                    onTouchStartCapture={pauseSingleAutoClose}
+                    onPointerDownCapture={pauseSingleAutoClose}
+                    onFocusCapture={pauseSingleAutoClose}
+                    className="rounded-lg bg-amber-50/70 border border-amber-200 p-2.5 space-y-2"
+                  >
+                    {singleResultModal.mode === 'auto1s' && !singleResultModal.pausedAuto && (
+                      <div className="text-[10px] font-bold text-[#92400E]">
+                        入力欄をタップすると自動消去を停止して編集できます
+                      </div>
+                    )}
                     <div>
                       <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
                         点名
@@ -2190,8 +2327,45 @@ export const ElectronicFieldbookPanel: React.FC<ElectronicFieldbookPanelProps> =
                 );
               })()}
 
-              {singleResultModal.mode === 'confirm' && (
-                <div className="grid grid-cols-2 gap-2 pt-1 font-sans">
+              </div>
+              {singleResultModal.mode === 'auto1s' ? (
+                <div
+                  className={`shrink-0 border-t border-slate-200 bg-white px-3.5 py-2.5 grid gap-2 text-xs font-sans ${
+                    singleResultModal.pausedAuto ? 'grid-cols-1' : 'grid-cols-2'
+                  }`}
+                >
+                  {singleResultModal.pausedAuto ? (
+                    <button
+                      type="button"
+                      onClick={handleSaveAutoSingleResult}
+                      className="min-h-[42px] rounded-lg bg-[#FACC15] hover:bg-[#EAB308] border border-[#CA8A04] text-slate-950 font-extrabold"
+                    >
+                      保存
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={pauseSingleAutoClose}
+                        className="min-h-[42px] rounded-lg bg-amber-50 hover:bg-amber-100 border border-[#CA8A04] text-[#92400E] font-bold"
+                      >
+                        編集して止める
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          clearAutoCloseTimer();
+                          setSingleResultModal(null);
+                        }}
+                        className="min-h-[42px] rounded-lg bg-[#FACC15] hover:bg-[#EAB308] border border-[#CA8A04] text-slate-950 font-extrabold"
+                      >
+                        閉じる
+                      </button>
+                    </>
+                  )}
+                </div>
+              ) : (
+                <div className="shrink-0 border-t border-slate-200 bg-white px-3.5 py-2.5 grid grid-cols-2 gap-2 text-xs font-sans">
                   <button
                     type="button"
                     disabled={telemetry.isMeasuring || !isStationReady}
@@ -2236,32 +2410,46 @@ export const ElectronicFieldbookPanel: React.FC<ElectronicFieldbookPanelProps> =
                 </div>
               )}
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
 
       {/* Round Observation Result Confirmation Modal (HA / VA / SD / HD + 較差 + editable name/code/boundary) */}
-      {pendingEntry && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-900/45 flex items-center justify-center p-4"
-          onClick={() => {
-            if (pendingEntry.mode === 'auto1s') {
-              clearAutoCloseTimer();
-              setPendingEntry(null);
-            }
-          }}
-        >
+      {pendingEntry &&
+        typeof document !== 'undefined' &&
+        createPortal(
           <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm rounded-xl bg-white border border-slate-200 text-slate-900 shadow-2xl overflow-hidden"
+            className="fixed inset-0 z-[80] bg-slate-900/50 flex items-center justify-center p-3 pt-safe pb-safe"
+            onClick={() => {
+              if (pendingEntry.mode === 'auto1s' && !pendingEntry.pausedAuto) {
+                clearAutoCloseTimer();
+                setPendingEntry(null);
+              }
+            }}
           >
-            <div className="bg-slate-50 px-4 py-2.5 border-b border-slate-200 flex items-center justify-between">
-              <span className="font-bold text-sm text-slate-900">観測結果確認</span>
-              <span className="font-mono font-extrabold text-sm text-[#92400E]">
-                {pendingEntry.entry.targetName}
-              </span>
-            </div>
-            <div className="p-3.5 space-y-2.5 text-xs max-h-[82dvh] overflow-y-auto">
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm md:max-w-lg max-h-[min(88dvh,760px)] flex flex-col rounded-xl bg-white border border-slate-200 text-slate-900 shadow-2xl overflow-hidden"
+            >
+              <div className="shrink-0 bg-slate-50 px-4 py-2.5 border-b border-slate-200 flex items-center justify-between gap-2">
+                <span className="font-bold text-sm text-slate-900 flex items-center gap-1.5 min-w-0">
+                  <span className="truncate">観測結果確認</span>
+                  {pendingEntry.mode === 'auto1s' && !pendingEntry.pausedAuto && (
+                    <span className="px-1.5 py-0.5 rounded bg-amber-100 border border-[#CA8A04] text-[10px] font-bold text-[#78350F] whitespace-nowrap">
+                      2秒で自動消去
+                    </span>
+                  )}
+                  {pendingEntry.pausedAuto && (
+                    <span className="px-1.5 py-0.5 rounded bg-sky-100 border border-sky-300 text-[10px] font-bold text-sky-900 whitespace-nowrap">
+                      編集中
+                    </span>
+                  )}
+                </span>
+                <span className="font-mono font-extrabold text-sm text-[#92400E] shrink-0">
+                  {pendingEntry.entry.targetName}
+                </span>
+              </div>
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y p-3.5 space-y-2.5 text-xs">
               <div className="rounded-lg bg-slate-50 border border-slate-200 divide-y divide-slate-200 font-mono tabular-nums">
                 <div className="px-3 py-1.5 flex items-center justify-between">
                   <span className="font-sans font-bold text-slate-600">水平角 (HA)</span>
@@ -2307,7 +2495,7 @@ export const ElectronicFieldbookPanel: React.FC<ElectronicFieldbookPanelProps> =
                 </div>
               </div>
 
-              {pendingEntry.mode === 'confirm' && (() => {
+              {(() => {
                 const codeRaw = pendingEntry.entry.code ?? '';
                 const codePresetMatch =
                   !roundCodeCustom && activeFeatureCodes.includes(codeRaw);
@@ -2318,7 +2506,18 @@ export const ElectronicFieldbookPanel: React.FC<ElectronicFieldbookPanelProps> =
                   (!bmRaw || activeBoundaryMarkerPresets.includes(bmRaw));
                 const bmSelectVal = bmPresetMatch ? bmRaw : 'その他';
                 return (
-                  <div className="rounded-lg bg-amber-50/70 border border-amber-200 p-2.5 space-y-2">
+                  <div
+                    onMouseDownCapture={pauseRoundAutoClose}
+                    onTouchStartCapture={pauseRoundAutoClose}
+                    onPointerDownCapture={pauseRoundAutoClose}
+                    onFocusCapture={pauseRoundAutoClose}
+                    className="rounded-lg bg-amber-50/70 border border-amber-200 p-2.5 space-y-2"
+                  >
+                    {pendingEntry.mode === 'auto1s' && !pendingEntry.pausedAuto && (
+                      <div className="text-[10px] font-bold text-[#92400E]">
+                        入力欄をタップすると自動消去を停止して編集できます
+                      </div>
+                    )}
                     <div>
                       <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
                         点名
@@ -2501,8 +2700,45 @@ export const ElectronicFieldbookPanel: React.FC<ElectronicFieldbookPanelProps> =
                 );
               })()}
 
-              {pendingEntry.mode === 'confirm' && (
-                <div className="grid grid-cols-2 gap-2 pt-1 font-sans">
+              </div>
+              {pendingEntry.mode === 'auto1s' ? (
+                <div
+                  className={`shrink-0 border-t border-slate-200 bg-white px-3.5 py-2.5 grid gap-2 text-xs font-sans ${
+                    pendingEntry.pausedAuto ? 'grid-cols-1' : 'grid-cols-2'
+                  }`}
+                >
+                  {pendingEntry.pausedAuto ? (
+                    <button
+                      type="button"
+                      onClick={handleSaveAutoRoundEntry}
+                      className="min-h-[42px] rounded-lg bg-[#FACC15] hover:bg-[#EAB308] border border-[#CA8A04] text-slate-950 font-extrabold"
+                    >
+                      保存
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={pauseRoundAutoClose}
+                        className="min-h-[42px] rounded-lg bg-amber-50 hover:bg-amber-100 border border-[#CA8A04] text-[#92400E] font-bold"
+                      >
+                        編集して止める
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          clearAutoCloseTimer();
+                          setPendingEntry(null);
+                        }}
+                        className="min-h-[42px] rounded-lg bg-[#FACC15] hover:bg-[#EAB308] border border-[#CA8A04] text-slate-950 font-extrabold"
+                      >
+                        閉じる
+                      </button>
+                    </>
+                  )}
+                </div>
+              ) : (
+                <div className="shrink-0 border-t border-slate-200 bg-white px-3.5 py-2.5 grid grid-cols-2 gap-2 text-xs font-sans">
                   <button
                     type="button"
                     disabled={telemetry.isMeasuring || !isStationReady}
@@ -2546,9 +2782,9 @@ export const ElectronicFieldbookPanel: React.FC<ElectronicFieldbookPanelProps> =
                 </div>
               )}
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

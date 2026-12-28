@@ -314,15 +314,35 @@ export const HomeTileMenu: React.FC<HomeTileMenuProps> = ({
               type="button"
               onClick={onOpenFtConnect}
               aria-label="FTConnectを開く"
-              title="FTConnectを開く（気泡管）"
-              className="w-9 h-9 sm:w-10 sm:h-10 rounded-lg border border-sky-400 bg-sky-50 hover:bg-sky-100 flex items-center justify-center transition-colors shrink-0"
+              title={
+                telemetry?.ftConnectNoResponseAlert
+                  ? 'FTConnectを開く（無応答/タイムアウト — FTConnect画面を確認）'
+                  : 'FTConnectを開く（気泡管）'
+              }
+              className={`w-9 h-9 sm:w-10 sm:h-10 rounded-lg border flex items-center justify-center transition-colors shrink-0 ${
+                telemetry?.ftConnectNoResponseAlert
+                  ? 'border-red-700 bg-red-600 hover:bg-red-700'
+                  : 'border-sky-400 bg-sky-50 hover:bg-sky-100'
+              }`}
             >
               <svg viewBox="0 0 22 22" className="w-6 h-6 sm:w-7 sm:h-7 shrink-0" aria-hidden="true">
-                <circle cx="11" cy="11" r="9" fill="#ECFDF5" stroke="#0369A1" strokeWidth="1.7" />
-                <circle cx="11" cy="11" r="5" fill="#FFFFFF" stroke="#0284C7" strokeWidth="1.2" />
-                <path d="M11 2V5M11 17V20M2 11H5M17 11H20" stroke="#0369A1" strokeWidth="1.2" strokeLinecap="round" />
-                <circle cx="11" cy="11" r="2.8" fill="#10B981" stroke="#047857" strokeWidth="0.9" />
-                <circle cx="10.1" cy="10.1" r="0.9" fill="#FFFFFF" fillOpacity="0.85" />
+                {telemetry?.ftConnectNoResponseAlert ? (
+                  <>
+                    <circle cx="11" cy="11" r="9" fill="#FEE2E2" stroke="#FFFFFF" strokeWidth="1.7" />
+                    <circle cx="11" cy="11" r="5" fill="#FFFFFF" stroke="#DC2626" strokeWidth="1.2" />
+                    <path d="M11 2V5M11 17V20M2 11H5M17 11H20" stroke="#991B1B" strokeWidth="1.2" strokeLinecap="round" />
+                    <circle cx="11" cy="11" r="2.8" fill="#DC2626" stroke="#7F1D1D" strokeWidth="0.9" />
+                    <circle cx="10.1" cy="10.1" r="0.9" fill="#FFFFFF" fillOpacity="0.85" />
+                  </>
+                ) : (
+                  <>
+                    <circle cx="11" cy="11" r="9" fill="#ECFDF5" stroke="#0369A1" strokeWidth="1.7" />
+                    <circle cx="11" cy="11" r="5" fill="#FFFFFF" stroke="#0284C7" strokeWidth="1.2" />
+                    <path d="M11 2V5M11 17V20M2 11H5M17 11H20" stroke="#0369A1" strokeWidth="1.2" strokeLinecap="round" />
+                    <circle cx="11" cy="11" r="2.8" fill="#10B981" stroke="#047857" strokeWidth="0.9" />
+                    <circle cx="10.1" cy="10.1" r="0.9" fill="#FFFFFF" fillOpacity="0.85" />
+                  </>
+                )}
               </svg>
             </button>
           )}

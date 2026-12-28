@@ -194,6 +194,8 @@ class FtConnectTransport(
     @Volatile private var lastMonExtraLogAtMs: Long = 0L
     @Volatile private var isTrackingSessionActive: Boolean = false
     @Volatile private var isTrackingRpcStarted: Boolean = false
+    @Volatile private var lastTrackingStopAtMs: Long = 0L
+    @Volatile private var lastTrackingStateLower: String = ""
     @Volatile private var lastTrackingSample: IpcResponse? = null
     @Volatile private var lastTrackingSampleAtMs: Long = 0L
     @Volatile private var lastTrackingSampleConsumed: Boolean = true
@@ -310,6 +312,8 @@ class FtConnectTransport(
             lastTrackingLogAtMs = 0L
             isTrackingSessionActive = false
             isTrackingRpcStarted = false
+            lastTrackingStopAtMs = 0L
+            lastTrackingStateLower = ""
             cancelFstdIdleStop()
             fastTrackingUnsupported = false
             fastTrackingMissCount = 0
@@ -1289,6 +1293,12 @@ class FtConnectTransport(
 
             MSG_TRACKING_STATE_CHANGED -> {
                 val rawTrkState = data?.getString("tracking_state")?.trim()?.lowercase()
+                if (!rawTrkState.isNullOrEmpty()) {
+                    lastTrackingStateLower = rawTrkState
+                    if (rawTrkState == "nottracking") {
+                        lastTrackingStopAtMs = nowMs
+                    }
+                }
                 val isTransitioning = rawTrkState == "starting" || rawTrkState == "stopping"
                 val autoLockAllowed = targetLockExplicitByUser && cachedTargetLockMode != 0 && cachedTargetType != 1
                 val explicitLocked = readTrackingLockState(data)
@@ -1632,6 +1642,8 @@ class FtConnectTransport(
         lastLinkDownAtMs = 0L
         lastDisconnectAtMs = 0L
         lastObserveStopAtMs = 0L
+        lastTrackingStopAtMs = 0L
+        lastTrackingStateLower = ""
         angleDropSinceMs = 0L
         angleDropCount = 0
         angleDropWarned = false
@@ -1927,6 +1939,7 @@ class FtConnectTransport(
                         requestRawIpc(MSG_TRACKING_STOP, MSG_TRACKING_STOP_RESPONSE, null, 3500)
                     }.getOrNull()
                     isTrackingRpcStarted = false
+                    lastTrackingStopAtMs = System.currentTimeMillis()
                     if (stopRes != null) {
                         kotlinx.coroutines.delay(100)
                     }
@@ -1960,6 +1973,9 @@ class FtConnectTransport(
         lastTrackingLogAtMs = 0L
         fastTrackingUnsupported = false
         fastTrackingMissCount = 0
+        // Ensure any in-flight/just-completed TRACKING_STOP has transitioned to NotTracking and settled
+        // before sending a new 10550 start, otherwise Trimble S5 rejects it with tracking_result=false.
+        waitTrackingStopSettleLocked(700L)
         // Mark RPC started whenever 10550 is transmitted so stopTrackingSession always sends 10600,
         // even if 10551 returns false/timeout (real S5 can still begin emitting 10556 ~1s later).
         isTrackingRpcStarted = true
@@ -1968,7 +1984,9 @@ class FtConnectTransport(
         }.getOrNull()
         val trkOk = readTrackingStartResult(trkRes)
         isTrackingSessionActive = trkOk
-        if (!trkOk) {
+        if (trkOk && !enableAutolock) {
+            scheduleFstdIdleStop()
+        } else if (!trkOk) {
             resumeMonitoringLocked()
         }
         emitJsonEvent("ft_log") {
@@ -1998,11 +2016,13 @@ class FtConnectTransport(
             }
             if (stopRes != null) {
                 isTrackingRpcStarted = false
+                lastTrackingStopAtMs = System.currentTimeMillis()
                 stopResultStr = "ack=${stopAck ?: "ok"}"
                 kotlinx.coroutines.delay(if (stopAck == false) 280 else 180)
             } else {
                 // Avoid leaving isTrackingRpcStarted latched forever if FTConnect already dropped tracking
                 isTrackingRpcStarted = false
+                lastTrackingStopAtMs = System.currentTimeMillis()
                 stopResultStr = "timeout(4500ms)"
                 kotlinx.coroutines.delay(220)
             }
@@ -2279,6 +2299,23 @@ class FtConnectTransport(
         }
     }
 
+    private suspend fun waitTrackingStopSettleLocked(minSettleMs: Long = 700L) {
+        val stopWaitDeadline = System.currentTimeMillis() + 1800L
+        while (
+            isConnected &&
+            lastTrackingStateLower == "stopping" &&
+            System.currentTimeMillis() < stopWaitDeadline
+        ) {
+            kotlinx.coroutines.delay(60L)
+        }
+        val lastStop = lastTrackingStopAtMs
+        if (lastStop <= 0L) return
+        val elapsed = System.currentTimeMillis() - lastStop
+        if (elapsed in 0L until minSettleMs) {
+            kotlinx.coroutines.delay(minSettleMs - elapsed)
+        }
+    }
+
     /**
      * Read-only MSG_GET_SETTING_PARAM(10200) probe executed when OBSERVE(10500) times out
      * without returning any error packet, so any hidden tilt/error fields are logged and surfaced.
@@ -2477,6 +2514,8 @@ class FtConnectTransport(
         var started = false
         var keptWarm = false
         try {
+            waitTrackingStopSettleLocked(700L)
+            if (!isConnected || observeEpoch.get() != myObserveEpoch) return null
             isTrackingRpcStarted = true
             val trkRes = runCatching {
                 requestRawIpc(MSG_TRACKING_START, MSG_TRACKING_START_RESPONSE, null, 2000)
@@ -2710,7 +2749,7 @@ class FtConnectTransport(
                             (!lastReturnedFastSd.isFinite() ||
                                 kotlin.math.abs(cachedSd - lastReturnedFastSd) > 0.0005))) &&
                     (System.currentTimeMillis() - lastTrackingSampleAtMs) in 0L until 1200L
-                val fastWaitMs = if (hasFreshCachedSample) 260L else 900L
+                val fastWaitMs = if (hasFreshCachedSample) 260L else 1500L
                 val (fastTrackingSample, sawTrkPackets) = if (fastMode) {
                     awaitFastTrackingSample(
                         fastWaitMs,
@@ -2779,6 +2818,7 @@ class FtConnectTransport(
                     isTrackingRpcStarted = false
                     clearCachedTrackingSample()
                     runCatching { requestRawIpc(MSG_TRACKING_STOP, MSG_TRACKING_STOP_RESPONSE, null, 1200) }
+                    lastTrackingStopAtMs = System.currentTimeMillis()
                     if (cachedTargetLockMode != 0 && lastKnownPrismLocked != true) {
                         runCatching {
                             requestRawIpc(MSG_PRISM_WORKINGMODE_FIX, MSG_PRISM_WORKINGMODE_FIX_RESPONSE, null, 1200)

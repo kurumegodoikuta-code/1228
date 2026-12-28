@@ -1599,10 +1599,10 @@ export function createInitialJob(jobName = 'DEMO_画面一覧_v292', id = 'job_d
       },
     ],
     station: {
-      sessionId: `${id}_st_init`,
-      setupAt: now.slice(11, 19),
-      isOriented: true,
-      setupConfirmed: true,
+      sessionId: undefined,
+      setupAt: undefined,
+      isOriented: false,
+      setupConfirmed: false,
       method: 'known_backsight',
       stationName: stationPt.name,
       stationX: stationPt.x,
@@ -1889,7 +1889,12 @@ export function createHeightAlignSampleJob(
     crossSections: [],
     alignmentRoute: null,
     hiddenPointIds: [],
-    station: stT3,
+    station: {
+      ...stT3,
+      isOriented: false,
+      setupConfirmed: false,
+      sessionId: undefined,
+    },
     stationHistory: [stT1, stT2, stT3],
   };
 }

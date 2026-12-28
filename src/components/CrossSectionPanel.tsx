@@ -2043,11 +2043,13 @@ export const CrossSectionPanel: React.FC<CrossSectionPanelProps> = ({
     try {
       const meas = await onMeasureSingle();
       if (meas.lastMeasureError) {
-        setErrorMsg(
-          meas.lastMeasureError.includes('中止')
-            ? meas.lastMeasureError
-            : `測距エラー: ${meas.lastMeasureError}`
-        );
+        if (!/タイムアウト|timeout|応答しませんでした|応答なし|10500.*応答/i.test(meas.lastMeasureError)) {
+          setErrorMsg(
+            meas.lastMeasureError.includes('中止')
+              ? meas.lastMeasureError
+              : `測距エラー: ${meas.lastMeasureError}`
+          );
+        }
         return;
       }
       const pos = calcPointFromPolar({
@@ -2381,7 +2383,9 @@ export const CrossSectionPanel: React.FC<CrossSectionPanelProps> = ({
     try {
       const meas = await onMeasureSingle();
       if (meas.lastMeasureError) {
-        setMoveError(`測距エラー: ${meas.lastMeasureError}`);
+        if (!/タイムアウト|timeout|応答しませんでした|応答なし|10500.*応答/i.test(meas.lastMeasureError)) {
+          setMoveError(`測距エラー: ${meas.lastMeasureError}`);
+        }
         return;
       }
       const f1Ha = meas.face === 1 ? meas.haRad : normalizeRad(meas.haRad - Math.PI);

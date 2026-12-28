@@ -544,8 +544,10 @@ export const RadialCrossStudio: React.FC<RadialCrossStudioProps> = ({
       if (!stored) {
         const latest = getLatestTelemetry?.() ?? telemetry;
         const msg = latest.lastMeasureError || latest.lastWarning || '応答がありませんでした';
-        playErrorBeep(soundSettings);
-        showToast(msg, 'err');
+        if (!/タイムアウト|timeout|応答しませんでした|応答なし|10500.*応答/i.test(msg)) {
+          playErrorBeep(soundSettings);
+          showToast(msg, 'err');
+        }
         return;
       }
       playSuccessBeep(soundSettings);

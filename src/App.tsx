@@ -398,22 +398,27 @@ function loadInitialJobs(): SurveyJob[] {
           const fallbackSid = j.station?.isOriented
             ? j.station.sessionId || `${j.id}_st_init`
             : j.station?.sessionId;
-          const normalizedStation: StationSetup = j.station
-            ? {
-                ...j.station,
-                sessionId: fallbackSid,
-                setupConfirmed:
-                  j.station.isOriented && j.station.setupConfirmed === undefined
-                    ? true
-                    : j.station.setupConfirmed,
-              }
-            : j.station;
           const normalizedHistory =
             j.stationHistory && j.stationHistory.length > 0
               ? j.stationHistory
-              : normalizedStation?.isOriented
-              ? [normalizedStation]
+              : j.station?.isOriented
+              ? [
+                  {
+                    ...j.station,
+                    sessionId: fallbackSid,
+                    setupConfirmed:
+                      j.station.setupConfirmed === undefined ? true : j.station.setupConfirmed,
+                  },
+                ]
               : [];
+          const normalizedStation: StationSetup = j.station
+            ? {
+                ...j.station,
+                isOriented: false,
+                setupConfirmed: false,
+                sessionId: undefined,
+              }
+            : j.station;
           return {
             ...j,
             station: normalizedStation,
@@ -1658,7 +1663,7 @@ export default function App() {
     };
 
     const unsubTel = driver.subscribeTelemetry((t, p) => {
-      const discreteKey = `${t.s5Verified}|${t.prismLocked}|${t.isSlewing}|${t.isMeasuring}|${t.isSearching}|${t.tiltOutOfRange}|${t.edmMode}|${t.trackingMode}|${t.face}|${t.measCompleted}|${t.measShotId}|${t.sdSeq}|${t.lastWarning ?? ''}|${t.lastMeasureError ?? ''}`;
+      const discreteKey = `${t.s5Verified}|${t.prismLocked}|${t.isSlewing}|${t.isMeasuring}|${t.isSearching}|${t.tiltOutOfRange}|${t.ftConnectNoResponseAlert ? 1 : 0}|${t.edmMode}|${t.trackingMode}|${t.face}|${t.measCompleted}|${t.measShotId}|${t.sdSeq}|${t.lastWarning ?? ''}|${t.lastMeasureError ?? ''}`;
       const nowMs = Date.now();
       const isDiscrete = discreteKey !== lastDiscreteKey;
       lastDiscreteKey = discreteKey;
@@ -1766,7 +1771,8 @@ export default function App() {
         isReal &&
         !tiltOver &&
         (curWarnText !== prev.lastWarningText || now - prev.lastWarningAt > 12000) &&
-        !/中止|停止しました|見つかりませんでした/.test(curWarnText)
+        !/中止|停止しました|見つかりませんでした/.test(curWarnText) &&
+        !TrimbleS5Driver.isFtNoResponseOrTimeout(curWarnText)
       ) {
         prev.lastWarningText = curWarnText;
         prev.lastWarningAt = now;
@@ -2463,6 +2469,7 @@ export default function App() {
 
   const handleOpenFtConnect = useCallback(() => {
     playUiBeep(settingsRef.current.sound);
+    driverRef.current?.clearFtConnectNoResponseAlert();
     executeWithObsGuard('FTConnect（気泡管）', () => {
       const bridge = TrimbleS5Driver.getAndroidBridge();
       if (bridge) {
@@ -3015,6 +3022,23 @@ export default function App() {
     await driverRef.current!.connectSimulator();
     setConnectionMode('simulator');
     setConnectionState('connected');
+    if (!job.station.isOriented && job.stationHistory && job.stationHistory.length > 0) {
+      const latestSt = job.stationHistory[job.stationHistory.length - 1];
+      setJobs((prev) =>
+        prev.map((j) =>
+          j.id === job.id
+            ? {
+                ...j,
+                station: {
+                  ...latestSt,
+                  isOriented: true,
+                  setupConfirmed: true,
+                },
+              }
+            : j
+        )
+      );
+    }
     triggerConnectionFeedback(settings.sound, 'connected', 'デモモードに接続しました');
   };
 
@@ -5926,16 +5950,36 @@ export default function App() {
                   <button
                     type="button"
                     onClick={handleOpenFtConnect}
-                    title="FTConnectを開く（気泡管）"
+                    title={
+                      telemetry.ftConnectNoResponseAlert
+                        ? 'FTConnectを開く（無応答/タイムアウト — FTConnect画面を確認）'
+                        : 'FTConnectを開く（気泡管）'
+                    }
                     aria-label="FTConnectを開く"
-                    className="w-9 h-9 sm:w-10 sm:h-10 rounded-lg border border-sky-400 bg-sky-50 hover:bg-sky-100 flex items-center justify-center shrink-0 transition-colors"
+                    className={`w-9 h-9 sm:w-10 sm:h-10 rounded-lg border flex items-center justify-center shrink-0 transition-colors ${
+                      telemetry.ftConnectNoResponseAlert
+                        ? 'border-red-700 bg-red-600 hover:bg-red-700'
+                        : 'border-sky-400 bg-sky-50 hover:bg-sky-100'
+                    }`}
                   >
                     <svg viewBox="0 0 22 22" className="w-6 h-6 sm:w-7 sm:h-7 shrink-0" aria-hidden="true">
-                      <circle cx="11" cy="11" r="9" fill="#ECFDF5" stroke="#0369A1" strokeWidth="1.7" />
-                      <circle cx="11" cy="11" r="5" fill="#FFFFFF" stroke="#0284C7" strokeWidth="1.2" />
-                      <path d="M11 2V5M11 17V20M2 11H5M17 11H20" stroke="#0369A1" strokeWidth="1.2" strokeLinecap="round" />
-                      <circle cx="11" cy="11" r="2.8" fill="#10B981" stroke="#047857" strokeWidth="0.9" />
-                      <circle cx="10.1" cy="10.1" r="0.9" fill="#FFFFFF" fillOpacity="0.85" />
+                      {telemetry.ftConnectNoResponseAlert ? (
+                        <>
+                          <circle cx="11" cy="11" r="9" fill="#FEE2E2" stroke="#FFFFFF" strokeWidth="1.7" />
+                          <circle cx="11" cy="11" r="5" fill="#FFFFFF" stroke="#DC2626" strokeWidth="1.2" />
+                          <path d="M11 2V5M11 17V20M2 11H5M17 11H20" stroke="#991B1B" strokeWidth="1.2" strokeLinecap="round" />
+                          <circle cx="11" cy="11" r="2.8" fill="#DC2626" stroke="#7F1D1D" strokeWidth="0.9" />
+                          <circle cx="10.1" cy="10.1" r="0.9" fill="#FFFFFF" fillOpacity="0.85" />
+                        </>
+                      ) : (
+                        <>
+                          <circle cx="11" cy="11" r="9" fill="#ECFDF5" stroke="#0369A1" strokeWidth="1.7" />
+                          <circle cx="11" cy="11" r="5" fill="#FFFFFF" stroke="#0284C7" strokeWidth="1.2" />
+                          <path d="M11 2V5M11 17V20M2 11H5M17 11H20" stroke="#0369A1" strokeWidth="1.2" strokeLinecap="round" />
+                          <circle cx="11" cy="11" r="2.8" fill="#10B981" stroke="#047857" strokeWidth="0.9" />
+                          <circle cx="10.1" cy="10.1" r="0.9" fill="#FFFFFF" fillOpacity="0.85" />
+                        </>
+                      )}
                     </svg>
                   </button>
                 )}
@@ -6220,6 +6264,64 @@ export default function App() {
                 observations: prev.observations.filter((o) => o.id !== obsId),
               }))
             }
+            onUpdateObservation={(obsId, patch) =>
+              updateActiveJob((prev) => {
+                const targetObs = prev.observations.find((o) => o.id === obsId);
+                const linkedPointId = targetObs?.pointId;
+                return {
+                  ...prev,
+                  observations: prev.observations.map((o) =>
+                    o.id === obsId ? {...o, ...patch} : o
+                  ),
+                  points: linkedPointId
+                    ? prev.points.map((p) =>
+                        p.id === linkedPointId
+                          ? {
+                              ...p,
+                              name: patch.targetName,
+                              code: patch.code,
+                              ...('boundaryMarker' in patch
+                                ? {boundaryMarker: patch.boundaryMarker}
+                                : {}),
+                              ...('note' in patch ? {note: patch.note} : {}),
+                            }
+                          : p
+                      )
+                    : prev.points,
+                };
+              })
+            }
+            onUpdatePointMeta={(pointId, patch) =>
+              updateActiveJob((prev) => ({
+                ...prev,
+                points: prev.points.map((p) =>
+                  p.id === pointId
+                    ? {
+                        ...p,
+                        name: patch.name,
+                        code: patch.code,
+                        ...('boundaryMarker' in patch
+                          ? {boundaryMarker: patch.boundaryMarker}
+                          : {}),
+                        ...('note' in patch ? {note: patch.note} : {}),
+                      }
+                    : p
+                ),
+                observations: prev.observations.map((o) =>
+                  o.pointId === pointId
+                    ? {
+                        ...o,
+                        targetName: patch.name,
+                        code: patch.code,
+                        ...('boundaryMarker' in patch
+                          ? {boundaryMarker: patch.boundaryMarker}
+                          : {}),
+                        ...('note' in patch ? {note: patch.note} : {}),
+                      }
+                    : o
+                ),
+              }))
+            }
             onEditStationGroup={handleEditStationGroup}
             onCancelMeasure={handleCancelMeasure}
             onReleaseTracking={handleReleaseTracking}
@@ -6283,6 +6385,64 @@ export default function App() {
             }}
             onPreviewSinglePoint={handlePreviewMeasure}
             onStoreSinglePoint={handleMeasureAndStore}
+            onUpdateObservation={(obsId, patch) =>
+              updateActiveJob((prev) => {
+                const targetObs = prev.observations.find((o) => o.id === obsId);
+                const linkedPointId = targetObs?.pointId;
+                return {
+                  ...prev,
+                  observations: prev.observations.map((o) =>
+                    o.id === obsId ? {...o, ...patch} : o
+                  ),
+                  points: linkedPointId
+                    ? prev.points.map((p) =>
+                        p.id === linkedPointId
+                          ? {
+                              ...p,
+                              name: patch.targetName,
+                              code: patch.code,
+                              ...('boundaryMarker' in patch
+                                ? {boundaryMarker: patch.boundaryMarker}
+                                : {}),
+                              ...('note' in patch ? {note: patch.note} : {}),
+                            }
+                          : p
+                      )
+                    : prev.points,
+                };
+              })
+            }
+            onUpdatePointMeta={(pointId, patch) =>
+              updateActiveJob((prev) => ({
+                ...prev,
+                points: prev.points.map((p) =>
+                  p.id === pointId
+                    ? {
+                        ...p,
+                        name: patch.name,
+                        code: patch.code,
+                        ...('boundaryMarker' in patch
+                          ? {boundaryMarker: patch.boundaryMarker}
+                          : {}),
+                        ...('note' in patch ? {note: patch.note} : {}),
+                      }
+                    : p
+                ),
+                observations: prev.observations.map((o) =>
+                  o.pointId === pointId
+                    ? {
+                        ...o,
+                        targetName: patch.name,
+                        code: patch.code,
+                        ...('boundaryMarker' in patch
+                          ? {boundaryMarker: patch.boundaryMarker}
+                          : {}),
+                        ...('note' in patch ? {note: patch.note} : {}),
+                      }
+                    : o
+                ),
+              }))
+            }
             onMoveSimPrism={(x, y) => driverRef.current?.moveSimPrism(x, y)}
             observations={nonCrossData.observations}
             onTurnToPoint={handleTurnToPoint}

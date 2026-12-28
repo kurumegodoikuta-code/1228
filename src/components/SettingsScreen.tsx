@@ -2587,7 +2587,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                         : 'bg-slate-50 border-slate-300 text-slate-700'
                     }`}
                   >
-                    1秒表示で自動消去
+                    2秒表示で自動消去
                   </button>
                 </div>
               </div>

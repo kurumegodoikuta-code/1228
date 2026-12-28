@@ -11,6 +11,7 @@ import {
   SurveyPoint,
 } from '../types/survey';
 import {buildStationGroups} from './stationGroups';
+import {isHashNamedPoint} from './pointVisibility';
 import {fmtCoord, fmtDist, fmtHeight, getActiveCalc} from './rounding';
 import {radToDeg} from './surveyMath';
 
@@ -1873,7 +1874,9 @@ export function computeSequentialMerge(
       matchedSt = stByNameMap.get(pt.name);
     }
     if (!matchedSt) continue;
-    pointColorOverrides[pt.id] = matchedSt.color;
+    if (!isHashNamedPoint(pt)) {
+      pointColorOverrides[pt.id] = matchedSt.color;
+    }
     if (matchedSt.correctionM !== null) {
       pointAlignedMetaById[pt.id] = {
         rawZ: pt.z,

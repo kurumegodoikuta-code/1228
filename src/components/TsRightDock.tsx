@@ -450,47 +450,51 @@ export const TsRightDock: React.FC<TsRightDockProps> = ({
 
           <div className="my-0.5 border-t border-[#4B5563]" />
 
-          {/* 8. レーザー */}
-          <button
-            type="button"
-            onClick={() => {
-              onUiClick?.();
-              onToggleLaserPointer();
-            }}
-            className={`min-h-[48px] rounded-md px-1 py-1 flex flex-col items-center justify-center transition-colors ${
-              telemetry.laserPointer
-                ? 'bg-red-700 text-white'
-                : 'bg-[#3A3F45] hover:bg-[#464C53] text-slate-200'
-            }`}
-          >
-            <DockIconLaser className="w-5 h-5" />
-            <span className="text-[10px] font-bold leading-tight whitespace-nowrap">レーザー</span>
-            <span className="text-[9px] opacity-80 leading-none">
-              {telemetry.laserPointer ? '照射ON' : 'OFF'}
-            </span>
-          </button>
+          {/* 8. レーザー（ノンプリDR時のみ表示） */}
+          {telemetry.edmMode === 'DR' && (
+            <button
+              type="button"
+              onClick={() => {
+                onUiClick?.();
+                onToggleLaserPointer();
+              }}
+              className={`min-h-[48px] rounded-md px-1 py-1 flex flex-col items-center justify-center transition-colors ${
+                telemetry.laserPointer
+                  ? 'bg-red-700 text-white'
+                  : 'bg-[#3A3F45] hover:bg-[#464C53] text-slate-200'
+              }`}
+            >
+              <DockIconLaser className="w-5 h-5" />
+              <span className="text-[10px] font-bold leading-tight whitespace-nowrap">レーザー</span>
+              <span className="text-[9px] opacity-80 leading-none">
+                {telemetry.laserPointer ? '照射ON' : 'OFF'}
+              </span>
+            </button>
+          )}
 
-          {/* 9. ガイドライト */}
-          <button
-            type="button"
-            onClick={() => {
-              onUiClick?.();
-              onToggleTracklight();
-            }}
-            className={`min-h-[48px] rounded-md px-1 py-1 flex flex-col items-center justify-center transition-colors ${
-              telemetry.tracklight
-                ? 'bg-amber-600 text-white'
-                : 'bg-[#3A3F45] hover:bg-[#464C53] text-slate-200'
-            }`}
-          >
-            <DockIconTracklight className="w-5 h-5" />
-            <span className="text-[9.5px] font-bold leading-tight whitespace-nowrap">
-              ガイドライト
-            </span>
-            <span className="text-[9px] opacity-85 leading-none">
-              {telemetry.tracklight ? '点灯ON' : 'OFF'}
-            </span>
-          </button>
+          {/* 9. ガイドライト（精密STD・高速FSTD時のみ表示） */}
+          {(telemetry.edmMode === 'STD' || telemetry.edmMode === 'FSTD') && (
+            <button
+              type="button"
+              onClick={() => {
+                onUiClick?.();
+                onToggleTracklight();
+              }}
+              className={`min-h-[48px] rounded-md px-1 py-1 flex flex-col items-center justify-center transition-colors ${
+                telemetry.tracklight
+                  ? 'bg-amber-600 text-white'
+                  : 'bg-[#3A3F45] hover:bg-[#464C53] text-slate-200'
+              }`}
+            >
+              <DockIconTracklight className="w-5 h-5" />
+              <span className="text-[9.5px] font-bold leading-tight whitespace-nowrap">
+                ガイドライト
+              </span>
+              <span className="text-[9px] opacity-85 leading-none">
+                {telemetry.tracklight ? '点灯ON' : 'OFF'}
+              </span>
+            </button>
+          )}
 
           {/* 10. サーチ */}
           <button
@@ -720,39 +724,43 @@ export const TsRightDock: React.FC<TsRightDockProps> = ({
                   <span className="text-xs whitespace-nowrap">定数・HT</span>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    onUiClick?.();
-                    onToggleLaserPointer();
-                  }}
-                  className={`min-h-[58px] rounded-xl px-2 py-1.5 flex flex-col items-center justify-center font-bold active:bg-black/10 transition-colors ${
-                    telemetry.laserPointer ? 'bg-red-700 text-white' : 'bg-[#3A3F45] text-slate-200'
-                  }`}
-                >
-                  <DockIconLaser className="w-5 h-5" />
-                  <span className="text-xs mt-0.5 whitespace-nowrap">レーザー</span>
-                  <span className="text-[10px] opacity-85 leading-none">
-                    {telemetry.laserPointer ? '照射ON' : 'OFF'}
-                  </span>
-                </button>
+                {telemetry.edmMode === 'DR' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onUiClick?.();
+                      onToggleLaserPointer();
+                    }}
+                    className={`min-h-[58px] rounded-xl px-2 py-1.5 flex flex-col items-center justify-center font-bold active:bg-black/10 transition-colors ${
+                      telemetry.laserPointer ? 'bg-red-700 text-white' : 'bg-[#3A3F45] text-slate-200'
+                    }`}
+                  >
+                    <DockIconLaser className="w-5 h-5" />
+                    <span className="text-xs mt-0.5 whitespace-nowrap">レーザー</span>
+                    <span className="text-[10px] opacity-85 leading-none">
+                      {telemetry.laserPointer ? '照射ON' : 'OFF'}
+                    </span>
+                  </button>
+                )}
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    onUiClick?.();
-                    onToggleTracklight();
-                  }}
-                  className={`min-h-[58px] rounded-xl px-2 py-1.5 flex flex-col items-center justify-center font-bold active:bg-black/10 transition-colors ${
-                    telemetry.tracklight ? 'bg-amber-600 text-white' : 'bg-[#3A3F45] text-slate-200'
-                  }`}
-                >
-                  <DockIconTracklight className="w-5 h-5" />
-                  <span className="text-xs mt-0.5 whitespace-nowrap">ガイドライト</span>
-                  <span className="text-[10px] opacity-85 leading-none">
-                    {telemetry.tracklight ? '点灯ON' : 'OFF'}
-                  </span>
-                </button>
+                {(telemetry.edmMode === 'STD' || telemetry.edmMode === 'FSTD') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onUiClick?.();
+                      onToggleTracklight();
+                    }}
+                    className={`min-h-[58px] rounded-xl px-2 py-1.5 flex flex-col items-center justify-center font-bold active:bg-black/10 transition-colors ${
+                      telemetry.tracklight ? 'bg-amber-600 text-white' : 'bg-[#3A3F45] text-slate-200'
+                    }`}
+                  >
+                    <DockIconTracklight className="w-5 h-5" />
+                    <span className="text-xs mt-0.5 whitespace-nowrap">ガイドライト</span>
+                    <span className="text-[10px] opacity-85 leading-none">
+                      {telemetry.tracklight ? '点灯ON' : 'OFF'}
+                    </span>
+                  </button>
+                )}
 
                 <button
                   type="button"

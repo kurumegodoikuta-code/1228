@@ -608,6 +608,7 @@ export interface S5Telemetry {
   tiltXRaw?: number;
   tiltYRaw?: number;
   tiltZeroCalibrated?: boolean;
+  ftConnectNoResponseAlert?: boolean;
   streamRxCount?: number;
   sdSeq?: number;
   measShotId?: number;

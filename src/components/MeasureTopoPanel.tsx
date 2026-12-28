@@ -1,4 +1,5 @@
 import React, {useEffect, useRef, useState} from 'react';
+import {createPortal} from 'react-dom';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -18,6 +19,7 @@ import {
   Maximize2,
   Minimize2,
   Minus,
+  Pencil,
   Plus,
   Ruler,
   Trash2,
@@ -234,6 +236,14 @@ interface MeasureTopoPanelProps {
     extraPointId?: string;
   }) => void;
   onDeleteObservation?: (obsId: string) => void;
+  onUpdateObservation?: (
+    obsId: string,
+    patch: {targetName: string; code: string; boundaryMarker?: string; note?: string}
+  ) => void;
+  onUpdatePointMeta?: (
+    pointId: string,
+    patch: {name: string; code: string; boundaryMarker?: string; note?: string}
+  ) => void;
   onEditStationGroup?: (params: RetroactiveStationEditParams) => void;
   onCancelMeasure?: (silent?: boolean) => void;
   onReleaseTracking?: () => Promise<boolean | void> | void;
@@ -370,6 +380,8 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
   onChangePerPrefixNumbering,
   onChangeAvoidDuplicatePointName,
   onDeleteObservation,
+  onUpdateObservation,
+  onUpdatePointMeta,
   onEditStationGroup,
   onCancelMeasure,
   onReleaseTracking,
@@ -494,6 +506,13 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
   const [obsResultDisplay, setObsResultDisplay] = useState<
     'show' | 'auto1s' | 'none' | 'on_exceed'
   >(obsResultAutoClose1s ? 'auto1s' : 'show');
+
+  useEffect(() => {
+    setObsResultDisplay((prev) => {
+      if (obsResultAutoClose1s) return 'auto1s';
+      return prev === 'auto1s' ? 'show' : prev;
+    });
+  }, [obsResultAutoClose1s]);
 
   useEffect(() => {
     if (showConditionModal) {
@@ -685,6 +704,10 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
     hd: number;
     twoFaceCheck?: RawObservation['twoFaceCheck'];
     mode: 'confirm' | 'auto1s';
+    storedObsId?: string;
+    storedPointId?: string;
+    pausedAuto?: boolean;
+    isEditExisting?: boolean;
     preview?: PreviewMeasureResult;
     measureParams?: {
       pointName: string;
@@ -714,6 +737,7 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
 
   useEffect(() => {
     if (!onShowTopNotice || !lastNotice || obsResultModal) return;
+    if (/タイムアウト|timeout|応答しませんでした|応答なし|10500.*応答/i.test(lastNotice)) return;
     const isErr =
       lastNotice.startsWith('測距エラー') ||
       lastNotice.includes('エラー') ||
@@ -734,6 +758,123 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
       window.clearTimeout(autoCloseTimerRef.current);
       autoCloseTimerRef.current = null;
     }
+  };
+
+  const pauseAutoCloseForEdit = () => {
+    clearAutoCloseTimer();
+    setObsResultModal((prev) =>
+      prev && prev.mode === 'auto1s' && !prev.pausedAuto ? {...prev, pausedAuto: true} : prev
+    );
+  };
+
+  const openObservationEditModal = (obs?: RawObservation, pt?: SurveyPoint) => {
+    const resolvedObs =
+      obs ??
+      (pt
+        ? observations.find((o) => o.pointId === pt.id) ??
+          observations.find((o) => o.targetName === pt.name)
+        : undefined);
+    const resolvedPt =
+      pt ??
+      (resolvedObs
+        ? (resolvedObs.pointId
+            ? (mapPointsOverride ?? points).find((p) => p.id === resolvedObs.pointId)
+            : undefined) ?? (mapPointsOverride ?? points).find((p) => p.name === resolvedObs.targetName)
+        : undefined);
+    if (!resolvedObs && !resolvedPt) return;
+
+    clearAutoCloseTimer();
+    const targetName = resolvedObs?.targetName ?? resolvedPt?.name ?? '';
+    const code = resolvedObs?.code ?? resolvedPt?.code ?? '';
+    const boundaryMarker = resolvedObs?.boundaryMarker ?? resolvedPt?.boundaryMarker;
+    const note = resolvedObs?.note ?? resolvedPt?.note;
+
+    let haRad = resolvedObs?.haRad ?? 0;
+    let vaRad = resolvedObs?.vaRad ?? Math.PI / 2;
+    let sd = resolvedObs?.sd ?? 0;
+    let hd = resolvedObs?.hd ?? 0;
+    if (!resolvedObs && resolvedPt) {
+      const inv = calcAzimuthAndDist(
+        station.stationX,
+        station.stationY,
+        station.stationZ,
+        resolvedPt.x,
+        resolvedPt.y,
+        resolvedPt.z
+      );
+      const sf = scaleFactor > 0 ? scaleFactor : 1;
+      const effHiInv = station.hiUnset ? 0 : station.hi;
+      const effHtInv = htUnset ? 0 : ht;
+      const vdInv = resolvedPt.z + effHtInv - (station.stationZ + effHiInv);
+      hd = inv.hd;
+      const groundHdInv = hd / sf;
+      sd = Math.hypot(groundHdInv, vdInv);
+      haRad = normalizeRad(inv.azimuthRad - station.backsightZeroOffsetRad);
+      vaRad = normalizeRad(Math.atan2(groundHdInv, vdInv));
+    }
+
+    const parsed = parseFeatureCode(code, activeFeatureCodes, featureCodeDetails);
+    setConfirmCodeCustom(Boolean(code && !parsed.isPresetBase) || code === '任意');
+    setConfirmBoundaryCustom(
+      Boolean(boundaryMarker && !activeBoundaryMarkerPresets.includes(boundaryMarker)) ||
+        boundaryMarker === 'その他'
+    );
+    setObsResultModal({
+      pointName: targetName,
+      haRad,
+      vaRad,
+      sd,
+      hd,
+      twoFaceCheck: resolvedObs?.twoFaceCheck,
+      mode: 'confirm',
+      isEditExisting: true,
+      storedObsId: resolvedObs?.id,
+      storedPointId: resolvedPt?.id ?? resolvedObs?.pointId,
+      measureParams: {
+        pointName: targetName,
+        code,
+        boundaryMarker,
+        note,
+        twoFace,
+        decrementName,
+        dimension,
+        pattern: resolvedObs?.pattern ?? '単点',
+        obsMode: 'SD',
+        offsetDetail: resolvedObs?.offsetDetail,
+      },
+    });
+  };
+
+  const handleSaveEditedObsResult = () => {
+    if (!obsResultModal?.measureParams) {
+      clearAutoCloseTimer();
+      setObsResultModal(null);
+      return;
+    }
+    const rawParams = obsResultModal.measureParams;
+    const finalName = obsResultModal.pointName.trim() || rawParams.pointName;
+    const finalCode = rawParams.code.trim();
+    const finalBoundary = rawParams.boundaryMarker?.trim() || undefined;
+    const finalNote = rawParams.note?.trim() || undefined;
+    clearAutoCloseTimer();
+    if (obsResultModal.storedObsId && onUpdateObservation) {
+      onUpdateObservation(obsResultModal.storedObsId, {
+        targetName: finalName,
+        code: finalCode,
+        boundaryMarker: finalBoundary,
+        note: finalNote,
+      });
+    } else if (obsResultModal.storedPointId && onUpdatePointMeta) {
+      onUpdatePointMeta(obsResultModal.storedPointId, {
+        name: finalName,
+        code: finalCode,
+        boundaryMarker: finalBoundary,
+        note: finalNote,
+      });
+    }
+    setObsResultModal(null);
+    setLastNotice(`${finalName} を更新しました`);
+    window.setTimeout(() => setLastNotice(null), 2200);
   };
 
   const formatKnownPointNameWithHash = (name: string): string => {
@@ -1229,6 +1370,23 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
     }
     if (show1sModal && stored) {
       clearAutoCloseTimer();
+      const parsedStored = parseFeatureCode(
+        stored.code || params.code,
+        activeFeatureCodes,
+        featureCodeDetails
+      );
+      setConfirmCodeCustom(
+        Boolean((stored.code || params.code) && !parsedStored.isPresetBase) ||
+          (stored.code || params.code) === '任意'
+      );
+      setConfirmBoundaryCustom(
+        Boolean(
+          (stored.boundaryMarker ?? params.boundaryMarker) &&
+            !activeBoundaryMarkerPresets.includes(
+              stored.boundaryMarker ?? params.boundaryMarker ?? ''
+            )
+        ) || (stored.boundaryMarker ?? params.boundaryMarker) === 'その他'
+      );
       setObsResultModal({
         pointName: stored.targetName,
         haRad: stored.haRad,
@@ -1237,11 +1395,21 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
         hd: stored.hd,
         twoFaceCheck: stored.twoFaceCheck,
         mode: 'auto1s',
+        storedObsId: stored.id,
+        storedPointId: stored.pointId,
+        pausedAuto: false,
+        measureParams: {
+          ...params,
+          pointName: stored.targetName,
+          code: stored.code || params.code,
+          boundaryMarker: stored.boundaryMarker ?? params.boundaryMarker,
+          note: stored.note,
+        },
       });
       autoCloseTimerRef.current = window.setTimeout(() => {
         setObsResultModal(null);
         autoCloseTimerRef.current = null;
-      }, 1000);
+      }, 2000);
     }
     const verifyResidual = formatVerifyResidualFromCoord(
       stored.targetName,
@@ -1395,6 +1563,23 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
     finishSpecialObservation();
     if (obsResultDisplay === 'auto1s' && stored) {
       clearAutoCloseTimer();
+      const parsedStored = parseFeatureCode(
+        stored.code || twoPtParams.code,
+        activeFeatureCodes,
+        featureCodeDetails
+      );
+      setConfirmCodeCustom(
+        Boolean((stored.code || twoPtParams.code) && !parsedStored.isPresetBase) ||
+          (stored.code || twoPtParams.code) === '任意'
+      );
+      setConfirmBoundaryCustom(
+        Boolean(
+          (stored.boundaryMarker ?? twoPtParams.boundaryMarker) &&
+            !activeBoundaryMarkerPresets.includes(
+              stored.boundaryMarker ?? twoPtParams.boundaryMarker ?? ''
+            )
+        ) || (stored.boundaryMarker ?? twoPtParams.boundaryMarker) === 'その他'
+      );
       setObsResultModal({
         pointName: stored.targetName,
         haRad: stored.haRad,
@@ -1403,11 +1588,21 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
         hd: stored.hd,
         twoFaceCheck: stored.twoFaceCheck,
         mode: 'auto1s',
+        storedObsId: stored.id,
+        storedPointId: stored.pointId,
+        pausedAuto: false,
+        measureParams: {
+          ...twoPtParams,
+          pointName: stored.targetName,
+          code: stored.code || twoPtParams.code,
+          boundaryMarker: stored.boundaryMarker ?? twoPtParams.boundaryMarker,
+          note: stored.note,
+        },
       });
       autoCloseTimerRef.current = window.setTimeout(() => {
         setObsResultModal(null);
         autoCloseTimerRef.current = null;
-      }, 1000);
+      }, 2000);
     }
     setLastNotice(
       dupRes.wasDuplicate
@@ -1564,6 +1759,23 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
     finishSpecialObservation();
     if (obsResultDisplay === 'auto1s' && stored) {
       clearAutoCloseTimer();
+      const parsedStored = parseFeatureCode(
+        stored.code || threePtParams.code,
+        activeFeatureCodes,
+        featureCodeDetails
+      );
+      setConfirmCodeCustom(
+        Boolean((stored.code || threePtParams.code) && !parsedStored.isPresetBase) ||
+          (stored.code || threePtParams.code) === '任意'
+      );
+      setConfirmBoundaryCustom(
+        Boolean(
+          (stored.boundaryMarker ?? threePtParams.boundaryMarker) &&
+            !activeBoundaryMarkerPresets.includes(
+              stored.boundaryMarker ?? threePtParams.boundaryMarker ?? ''
+            )
+        ) || (stored.boundaryMarker ?? threePtParams.boundaryMarker) === 'その他'
+      );
       setObsResultModal({
         pointName: stored.targetName,
         haRad: stored.haRad,
@@ -1572,11 +1784,21 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
         hd: stored.hd,
         twoFaceCheck: stored.twoFaceCheck,
         mode: 'auto1s',
+        storedObsId: stored.id,
+        storedPointId: stored.pointId,
+        pausedAuto: false,
+        measureParams: {
+          ...threePtParams,
+          pointName: stored.targetName,
+          code: stored.code || threePtParams.code,
+          boundaryMarker: stored.boundaryMarker ?? threePtParams.boundaryMarker,
+          note: stored.note,
+        },
       });
       autoCloseTimerRef.current = window.setTimeout(() => {
         setObsResultModal(null);
         autoCloseTimerRef.current = null;
-      }, 1000);
+      }, 2000);
     }
     setLastNotice(
       dupRes.wasDuplicate
@@ -3078,6 +3300,11 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
                 setLastNotice(`既知点「${pt.name}」を選択 → 点名 ${hashed}`);
                 window.setTimeout(() => setLastNotice(null), 2200);
               }}
+              onEditObservationPoint={
+                onUpdateObservation || onUpdatePointMeta
+                  ? (pt, obs) => openObservationEditModal(obs, pt)
+                  : undefined
+              }
               onTurnToPoint={onTurnToPoint}
               onMoveStation={onMoveStation}
               onMoveSimPrism={onMoveSimPrism}
@@ -3452,6 +3679,17 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
                               ))}
                           </div>
                           <div className="flex items-center gap-1 shrink-0">
+                            {(onUpdateObservation || (matchedPt && onUpdatePointMeta)) && (
+                              <button
+                                type="button"
+                                onClick={() => openObservationEditModal(o, matchedPt)}
+                                title={`${o.targetName}の点名・メモを編集`}
+                                className="min-h-[34px] px-2 rounded-xl bg-[#FEF9C3] hover:bg-[#FEF08A] border border-[#CA8A04] text-[10.5px] font-extrabold text-slate-950 flex items-center gap-1"
+                              >
+                                <Pencil className="w-3.5 h-3.5 shrink-0" />
+                                <span>編集</span>
+                              </button>
+                            )}
                             {matchedPt && (
                               <button
                                 type="button"
@@ -4507,7 +4745,10 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
         </div>
       )}
 
-      {!onShowTopNotice && lastNotice && !obsResultModal && (
+      {!onShowTopNotice &&
+        lastNotice &&
+        !obsResultModal &&
+        !/タイムアウト|timeout|応答しませんでした|応答なし|10500.*応答/i.test(lastNotice) && (
         <div
           className={`pointer-events-none absolute z-30 rounded-xl border-2 px-3 py-1.5 flex items-center gap-1.5 text-xs font-extrabold shadow-md ${
             viewMode === 'plot'
@@ -4908,7 +5149,7 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
                         }}
                         className="w-4 h-4 accent-[#CA8A04]"
                       />
-                      <span>1秒自動消去</span>
+                      <span>2秒自動消去</span>
                     </label>
                   ) : (
                     <label className="flex items-center gap-2 font-bold text-slate-800 cursor-pointer py-0.5">
@@ -4933,30 +5174,42 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
       )}
 
       {/* Modal: 観測結果確認 (HA / VA / SD / HD only, optional 1s auto-dismiss) */}
-      {obsResultModal && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-900/45 flex items-center justify-center p-4"
-          onClick={() => {
-            if (obsResultModal.mode === 'auto1s') {
-              clearAutoCloseTimer();
-              setObsResultModal(null);
-            }
-          }}
-        >
+      {obsResultModal &&
+        typeof document !== 'undefined' &&
+        createPortal(
           <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm md:max-w-lg rounded-2xl bg-white text-slate-900 border-2 border-[#EAB308] shadow-2xl overflow-hidden"
+            className="fixed inset-0 z-[80] bg-slate-900/50 flex items-center justify-center p-3 pt-safe pb-safe"
+            onClick={() => {
+              if (obsResultModal.mode === 'auto1s' && !obsResultModal.pausedAuto) {
+                clearAutoCloseTimer();
+                setObsResultModal(null);
+              }
+            }}
           >
-            <div className="bg-[#FEF9C3] border-b-2 border-[#CA8A04] px-4 py-2.5 flex items-center justify-between">
-              <span className="font-extrabold text-sm text-slate-950 flex items-center gap-1.5">
-                <IconObserveTile className="w-5 h-5 shrink-0" />
-                <span>観測結果確認</span>
-              </span>
-              <span className="font-mono font-extrabold text-sm text-[#92400E]">
-                {obsResultModal.pointName}
-              </span>
-            </div>
-            <div className="p-3.5 space-y-2.5 text-xs max-h-[82dvh] overflow-y-auto">
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm md:max-w-lg max-h-[min(88dvh,760px)] flex flex-col rounded-2xl bg-white text-slate-900 border-2 border-[#EAB308] shadow-2xl overflow-hidden"
+            >
+              <div className="shrink-0 bg-[#FEF9C3] border-b-2 border-[#CA8A04] px-4 py-2.5 flex items-center justify-between gap-2">
+                <span className="font-extrabold text-sm text-slate-950 flex items-center gap-1.5 min-w-0">
+                  <IconObserveTile className="w-5 h-5 shrink-0" />
+                  <span className="truncate">観測結果確認</span>
+                  {obsResultModal.mode === 'auto1s' && !obsResultModal.pausedAuto && (
+                    <span className="px-1.5 py-0.5 rounded bg-amber-200 border border-[#CA8A04] text-[10px] font-bold text-[#78350F] whitespace-nowrap">
+                      2秒で自動消去
+                    </span>
+                  )}
+                  {(obsResultModal.pausedAuto || obsResultModal.isEditExisting) && (
+                    <span className="px-1.5 py-0.5 rounded bg-sky-100 border border-sky-300 text-[10px] font-bold text-sky-900 whitespace-nowrap">
+                      編集中
+                    </span>
+                  )}
+                </span>
+                <span className="font-mono font-extrabold text-sm text-[#92400E] shrink-0">
+                  {obsResultModal.pointName}
+                </span>
+              </div>
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y p-3.5 space-y-2.5 text-xs">
               <div className="rounded-lg bg-slate-50 border border-slate-200 divide-y divide-slate-200 font-mono tabular-nums">
                 <div className="px-3 py-1.5 flex items-center justify-between">
                   <span className="font-sans font-bold text-slate-600">水平角 (HA)</span>
@@ -4984,7 +5237,7 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
                 </div>
               </div>
 
-              {obsResultModal.mode === 'confirm' && obsResultModal.measureParams && (() => {
+              {obsResultModal.measureParams && (() => {
                 const mp = obsResultModal.measureParams;
                 const parsedCode = parseFeatureCode(
                   mp.code,
@@ -5005,7 +5258,18 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
                   (!bmRaw || activeBoundaryMarkerPresets.includes(bmRaw));
                 const bmSelectValue = bmPresetMatch ? bmRaw : 'その他';
                 return (
-                  <div className="rounded-lg bg-amber-50/70 border border-amber-200 p-2.5 space-y-2">
+                  <div
+                    onMouseDownCapture={pauseAutoCloseForEdit}
+                    onTouchStartCapture={pauseAutoCloseForEdit}
+                    onPointerDownCapture={pauseAutoCloseForEdit}
+                    onFocusCapture={pauseAutoCloseForEdit}
+                    className="rounded-lg bg-amber-50/70 border border-amber-200 p-2.5 space-y-2"
+                  >
+                    {obsResultModal.mode === 'auto1s' && !obsResultModal.pausedAuto && (
+                      <div className="text-[10px] font-bold text-[#92400E]">
+                        入力欄をタップすると自動消去を停止して編集できます
+                      </div>
+                    )}
                     <div>
                       <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
                         点名
@@ -5309,29 +5573,88 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
                 );
               })()}
 
-              {obsResultModal.mode === 'confirm' && (
-                <div className="grid grid-cols-2 gap-2 pt-1 font-sans">
+              </div>
+              {obsResultModal.isEditExisting ? (
+                <div className="shrink-0 border-t border-slate-200 bg-white px-3.5 py-2.5 grid grid-cols-2 gap-2 text-xs font-sans">
                   <button
                     type="button"
-                    onClick={handleRemeasure}
-                    disabled={telemetry.isMeasuring}
+                    onClick={() => {
+                      clearAutoCloseTimer();
+                      setObsResultModal(null);
+                    }}
                     className="min-h-[42px] rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-800 font-bold"
                   >
-                    再観測
+                    キャンセル
                   </button>
                   <button
                     type="button"
-                    onClick={handleConfirmObsResult}
+                    onClick={handleSaveEditedObsResult}
                     className="min-h-[42px] rounded-lg bg-[#FACC15] hover:bg-[#EAB308] border border-[#CA8A04] text-slate-950 font-extrabold"
                   >
-                    OK (記録)
+                    保存
                   </button>
                 </div>
+              ) : obsResultModal.mode === 'auto1s' ? (
+                <div
+                  className={`shrink-0 border-t border-slate-200 bg-white px-3.5 py-2.5 grid gap-2 text-xs font-sans ${
+                    obsResultModal.pausedAuto ? 'grid-cols-1' : 'grid-cols-2'
+                  }`}
+                >
+                  {obsResultModal.pausedAuto ? (
+                    <button
+                      type="button"
+                      onClick={handleSaveEditedObsResult}
+                      className="min-h-[42px] rounded-lg bg-[#FACC15] hover:bg-[#EAB308] border border-[#CA8A04] text-slate-950 font-extrabold"
+                    >
+                      保存
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={pauseAutoCloseForEdit}
+                        className="min-h-[42px] rounded-lg bg-amber-50 hover:bg-amber-100 border border-[#CA8A04] text-[#92400E] font-bold"
+                      >
+                        編集して止める
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          clearAutoCloseTimer();
+                          setObsResultModal(null);
+                        }}
+                        className="min-h-[42px] rounded-lg bg-[#FACC15] hover:bg-[#EAB308] border border-[#CA8A04] text-slate-950 font-extrabold"
+                      >
+                        閉じる
+                      </button>
+                    </>
+                  )}
+                </div>
+              ) : (
+                obsResultModal.mode === 'confirm' && (
+                  <div className="shrink-0 border-t border-slate-200 bg-white px-3.5 py-2.5 grid grid-cols-2 gap-2 text-xs font-sans">
+                    <button
+                      type="button"
+                      onClick={handleRemeasure}
+                      disabled={telemetry.isMeasuring}
+                      className="min-h-[42px] rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-800 font-bold"
+                    >
+                      再観測
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleConfirmObsResult}
+                      className="min-h-[42px] rounded-lg bg-[#FACC15] hover:bg-[#EAB308] border border-[#CA8A04] text-slate-950 font-extrabold"
+                    >
+                      OK (記録)
+                    </button>
+                  </div>
+                )
               )}
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
 
       {/* Modal: 点名直接編集 (基本操作-92) */}
       {showNameModal && (
@@ -6029,6 +6352,17 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
                                   )}
                                 </div>
                                 <div className="flex items-center gap-1 shrink-0">
+                                  {(onUpdateObservation || (matchedPt && onUpdatePointMeta)) && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openObservationEditModal(o, matchedPt)}
+                                      aria-label={`${o.targetName}を編集`}
+                                      className="min-h-[30px] px-2 rounded bg-[#FEF9C3] hover:bg-[#FEF08A] border border-[#CA8A04] font-sans text-[10px] font-extrabold text-slate-950 flex items-center gap-0.5"
+                                    >
+                                      <Pencil className="w-3 h-3 shrink-0" />
+                                      <span>編集</span>
+                                    </button>
+                                  )}
                                   {matchedPt && (
                                     <button
                                       type="button"

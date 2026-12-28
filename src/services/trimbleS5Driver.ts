@@ -540,6 +540,7 @@ export class TrimbleS5Driver {
   private ftCleanMonitoringCount = 0;
   private continuousTrkActive = false;
   private continuousTrkToken = 0;
+  private pendingTrkStopPromise: Promise<void> | null = null;
   private continuousTrkShotCallback: ((t: S5Telemetry) => void) | null = null;
   private continuousTrkLastStreamSdAt = 0;
   private continuousTrkLastStreamAngleAt = 0;
@@ -610,6 +611,24 @@ export class TrimbleS5Driver {
 
   private static isTiltErrorCode(code: number): boolean {
     return (code >= 3000 && code <= 3019) || code === 1008 || code === 4008;
+  }
+
+  public static isFtNoResponseOrTimeout(msg?: string | null): boolean {
+    if (!msg) return false;
+    return /タイムアウト|timeout|応答しませんでした|応答なし|10500.*応答/i.test(msg);
+  }
+
+  private setWarningOrNoResponseAlert(msg: string, isTilt = false): void {
+    if (
+      !isTilt &&
+      !TrimbleS5Driver.isTiltErrorMessage(msg) &&
+      TrimbleS5Driver.isFtNoResponseOrTimeout(msg)
+    ) {
+      this.telemetry.ftConnectNoResponseAlert = true;
+      this.telemetry.lastWarning = undefined;
+      return;
+    }
+    this.telemetry.lastWarning = msg;
   }
 
   private static isTiltErrorMessage(msg: string): boolean {
@@ -1146,6 +1165,7 @@ export class TrimbleS5Driver {
       };
       this.saveFtJoystickConfig(cfg);
       this.telemetry.lastWarning = undefined;
+      this.telemetry.ftConnectNoResponseAlert = false;
       this.emitTelemetry();
       const summary = `上=${up} 下=${down} 左=${left} 右=${right} (速度 ${speedLevels.join('/')})`;
       this.log('SYS', `FTConnect 旋回方向自動チェック完了: ${summary}`);
@@ -1438,6 +1458,12 @@ export class TrimbleS5Driver {
     return Boolean(b.openFtConnectApp());
   }
 
+  public clearFtConnectNoResponseAlert(): void {
+    if (!this.telemetry.ftConnectNoResponseAlert) return;
+    this.telemetry.ftConnectNoResponseAlert = false;
+    this.emitTelemetry();
+  }
+
   public static isWebBluetoothSupported(): boolean {
     return getAndroidBridge() !== null || (typeof navigator !== 'undefined' && 'bluetooth' in navigator);
   }
@@ -1505,6 +1531,7 @@ export class TrimbleS5Driver {
     this.telemetry.streamRxCount = 0;
     this.telemetry.lastStreamFrameHex = undefined;
     this.telemetry.lastWarning = undefined;
+    this.telemetry.ftConnectNoResponseAlert = false;
     this.startSimulatorLoop();
     this.log('SYS', 'Trimble S5 シミュレータ接続完了 (SLIP Binary / Autolock Ready)');
     this.emitTelemetry();
@@ -1951,11 +1978,14 @@ export class TrimbleS5Driver {
           (evErrCode !== 0 && TrimbleS5Driver.isTiltErrorCode(evErrCode));
         if (msg || explicitTiltErr) {
           const text = msg || 'チルト補償範囲外エラー（要整準）';
-          this.telemetry.lastWarning = text;
-          if (explicitTiltErr || TrimbleS5Driver.isTiltErrorMessage(text)) {
+          const isTilt = explicitTiltErr || TrimbleS5Driver.isTiltErrorMessage(text);
+          if (isTilt) {
+            this.telemetry.lastWarning = text;
             this.telemetry.tiltOutOfRange = true;
             this.lastFtTiltErrorAt = Date.now();
             this.ftCleanMonitoringCount = 0;
+          } else {
+            this.setWarningOrNoResponseAlert(text, false);
           }
           this.log('SYS', text);
           this.emitTelemetry();
@@ -2457,6 +2487,7 @@ export class TrimbleS5Driver {
     this.telemetry.streamRxCount = 0;
     this.telemetry.lastStreamFrameHex = undefined;
     this.telemetry.lastWarning = undefined;
+    this.telemetry.ftConnectNoResponseAlert = false;
   }
 
   public async runS5Handshake(): Promise<void> {
@@ -3807,19 +3838,27 @@ export class TrimbleS5Driver {
           }
         }
 
-        // Only keep continuous tracking RPC active during explicit continuous mode (TRK loop);
-        // starting 10550 for single-shot FSTD stops 10800 monitoring and slows single shots.
+        // Pre-warm continuous tracking RPC (10550) when entering FSTD with prism/sheet autolock
+        // or during explicit continuous TRK mode so the first FSTD shot doesn't pay cold-start latency.
         let fastTrackingNote = '';
-        if (wantFastSession && this.continuousTrkActive && bridge?.ftConnectStartTrackingRpc) {
+        if (
+          wantFastSession &&
+          (this.continuousTrkActive || (mode === 'FSTD' && lockMode !== 0)) &&
+          bridge?.ftConnectStartTrackingRpc
+        ) {
           try {
             const resTrk = await this.callFtConnectRpc(
               (reqId) => bridge.ftConnectStartTrackingRpc!(reqId, false),
               3500
             );
             fastTrackingNote =
-              resTrk.trackingStarted === true ? ' (高速連続セッション)' : '';
+              resTrk.trackingStarted === true
+                ? this.continuousTrkActive
+                  ? ' (高速連続セッション)'
+                  : ' (高速先読み開始)'
+                : '';
           } catch {
-            // fallback cleanly to direct OBSERVE_VHSD
+            // fallback cleanly to lazy start on observe
           }
         }
 
@@ -4034,6 +4073,22 @@ export class TrimbleS5Driver {
         }
         this.clearNonTiltWarning();
         this.log('RX', `FTConnect 追尾モード反映 -> ${appliedMode}`);
+        if (
+          appliedMode !== 'MANUAL' &&
+          this.telemetry.edmMode === 'FSTD' &&
+          this.ftConnectActiveTargetType !== 1 &&
+          !this.continuousTrkActive &&
+          bridge?.ftConnectStartTrackingRpc
+        ) {
+          try {
+            await this.callFtConnectRpc(
+              (reqId) => bridge.ftConnectStartTrackingRpc!(reqId, false),
+              3500
+            );
+          } catch {
+            // fallback cleanly to lazy start on observe
+          }
+        }
         ok = true;
       } catch (err) {
         const msg = (err as Error).message;
@@ -4138,7 +4193,7 @@ export class TrimbleS5Driver {
       } catch (err) {
         const msg = (err as Error).message;
         this.telemetry.laserPointer = prev;
-        this.telemetry.lastWarning = `レーザーポインタ切替失敗: ${msg}`;
+        this.setWarningOrNoResponseAlert(`レーザーポインタ切替失敗: ${msg}`);
         this.log('SYS', `FTConnect レーザー切替エラー: ${msg}`);
       }
       this.emitTelemetry();
@@ -4199,7 +4254,7 @@ export class TrimbleS5Driver {
         const msg = (err as Error).message;
         this.telemetry.tracklight = prev;
         this.tracklightExplicitByUser = prevExplicit;
-        this.telemetry.lastWarning = `ガイドライト切替失敗: ${msg}`;
+        this.setWarningOrNoResponseAlert(`ガイドライト切替失敗: ${msg}`);
         this.log('SYS', `FTConnect ガイドライトエラー: ${msg}`);
       }
       this.emitTelemetry();
@@ -4260,6 +4315,14 @@ export class TrimbleS5Driver {
       `TRK自動連続測距を開始 (${this.mode === 'android_ftconnect' ? 'FTConnect連続追尾モード' : this.mode})`
     );
     this.emitTelemetry();
+
+    if (this.pendingTrkStopPromise) {
+      await this.pendingTrkStopPromise;
+      if (!this.continuousTrkActive || myToken !== this.continuousTrkToken) return;
+      // Allow a brief quiet moment after TRACKING_STOP before sending a fresh AUTOLOCK/10550 start.
+      await new Promise((r) => setTimeout(r, 200));
+      if (!this.continuousTrkActive || myToken !== this.continuousTrkToken) return;
+    }
 
     const requirePrismLock = !isNonPrism && this.telemetry.targetKind !== 'sheet';
     const wasAlreadyLocked = requirePrismLock && this.telemetry.prismLocked;
@@ -4624,6 +4687,7 @@ export class TrimbleS5Driver {
       this.cancelSearch();
     }
     if (!wasActive) return;
+    const myStopToken = this.continuousTrkToken;
     this.log('TX', 'TRK自動連続測距を停止');
     const shouldRestoreManual = restoreMode && savedTrk === 'MANUAL';
     if (restoreMode && this.telemetry.edmMode === 'TRK' && savedEdm) {
@@ -4632,23 +4696,37 @@ export class TrimbleS5Driver {
         this.telemetry.trackingMode = savedTrk;
       }
     }
-    if (this.mode === 'android_ftconnect' && this.ftConnectConnected) {
-      const keepFastForFstd = restoreMode && this.telemetry.edmMode === 'FSTD';
-      if (!keepFastForFstd) {
-        const bridge = getAndroidBridge();
-        if (bridge?.ftConnectStopTrackingRpc) {
-          try {
-            await this.callFtConnectRpc((reqId) => bridge.ftConnectStopTrackingRpc!(reqId), 6000);
-          } catch {
-            // ignore cleanup timeout
+    const stopTask = (async () => {
+      if (this.mode === 'android_ftconnect' && this.ftConnectConnected) {
+        const keepFastForFstd = restoreMode && this.telemetry.edmMode === 'FSTD';
+        if (!keepFastForFstd) {
+          const bridge = getAndroidBridge();
+          if (bridge?.ftConnectStopTrackingRpc) {
+            try {
+              await this.callFtConnectRpc((reqId) => bridge.ftConnectStopTrackingRpc!(reqId), 6000);
+            } catch {
+              // ignore cleanup timeout
+            }
           }
         }
       }
+      // If the user restarted TRK while TRACKING_STOP was in flight, never downgrade back to MANUAL.
+      if (this.continuousTrkActive || myStopToken !== this.continuousTrkToken) {
+        return;
+      }
+      if (shouldRestoreManual) {
+        await this.setTrackingMode('MANUAL', true);
+      }
+      this.emitTelemetry();
+    })();
+    this.pendingTrkStopPromise = stopTask;
+    try {
+      await stopTask;
+    } finally {
+      if (this.pendingTrkStopPromise === stopTask) {
+        this.pendingTrkStopPromise = null;
+      }
     }
-    if (shouldRestoreManual) {
-      await this.setTrackingMode('MANUAL', true);
-    }
-    this.emitTelemetry();
   }
 
   public async changeFace(): Promise<boolean> {
@@ -5076,7 +5154,7 @@ export class TrimbleS5Driver {
             this.clearNonTiltWarning();
           }
         } else {
-          this.telemetry.lastWarning = msg;
+          this.setWarningOrNoResponseAlert(msg);
           this.log('SYS', `FTConnect旋回エラー: ${msg}`);
         }
       } finally {
@@ -5424,19 +5502,20 @@ export class TrimbleS5Driver {
         } else {
           const finalMsg = lastErrMsg || 'FTConnect 自動旋回を完了できませんでした';
           if (myToken === this.slewLoopToken) {
-            this.telemetry.lastWarning = finalMsg;
+            this.setWarningOrNoResponseAlert(finalMsg);
           }
           this.log('SYS', `FTConnect 自動旋回エラー: ${finalMsg}`);
         }
       } catch (err) {
         const msg = (err as Error).message;
-        if (TrimbleS5Driver.isTiltErrorMessage(msg)) {
+        const isTilt = TrimbleS5Driver.isTiltErrorMessage(msg);
+        if (isTilt) {
           this.telemetry.tiltOutOfRange = true;
           this.lastFtTiltErrorAt = Date.now();
           this.ftCleanMonitoringCount = 0;
         }
         if (myToken === this.slewLoopToken) {
-          this.telemetry.lastWarning = msg;
+          this.setWarningOrNoResponseAlert(msg, isTilt);
         }
         this.log('SYS', `FTConnect 自動旋回エラー: ${msg}`);
       } finally {
@@ -6559,6 +6638,7 @@ export class TrimbleS5Driver {
         } else if (shot.ok) {
           this.continuousTrkConsecutiveLockLoss = 0;
           this.telemetry.tiltOutOfRange = false;
+          this.telemetry.ftConnectNoResponseAlert = false;
           this.lastFtTiltErrorAt = 0;
           this.ftCleanMonitoringCount = 0;
           this.telemetry.lastWarning = undefined;
@@ -6570,8 +6650,15 @@ export class TrimbleS5Driver {
             )} SD=${this.telemetry.sd.toFixed(5)}m`
           );
         } else {
-          this.telemetry.lastWarning = shot.errMsg;
+          const isNoResp =
+            !shot.isTilt && TrimbleS5Driver.isFtNoResponseOrTimeout(shot.errMsg);
           this.telemetry.lastMeasureError = shot.errMsg;
+          if (isNoResp) {
+            this.telemetry.ftConnectNoResponseAlert = true;
+            this.telemetry.lastWarning = undefined;
+          } else {
+            this.telemetry.lastWarning = shot.errMsg;
+          }
           if (shot.isTilt) {
             this.telemetry.tiltOutOfRange = true;
             this.lastFtTiltErrorAt = Date.now();

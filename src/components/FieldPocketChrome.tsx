@@ -2512,7 +2512,8 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
                       ? 'min-h-[36px] py-1 text-sm'
                       : 'min-h-[22px] py-0.5 text-[11px]'
                   } ${
-                    telemetry.lastWarning || telemetry.lastMeasureError
+                    (telemetry.lastWarning && !TrimbleS5Driver.isFtNoResponseOrTimeout(telemetry.lastWarning)) ||
+                    (telemetry.lastMeasureError && !TrimbleS5Driver.isFtNoResponseOrTimeout(telemetry.lastMeasureError))
                       ? 'bg-red-100 text-red-900'
                       : telemetry.isMeasuring
                       ? 'bg-amber-100 text-amber-950'
@@ -2533,9 +2534,9 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
                     )}
                     {telemetry.isMeasuring ? (
                       <span className="text-amber-950 truncate">測距中...（右下の「中止」で中断可）</span>
-                    ) : telemetry.lastWarning ? (
+                    ) : telemetry.lastWarning && !TrimbleS5Driver.isFtNoResponseOrTimeout(telemetry.lastWarning) ? (
                       <span className="text-red-900 truncate">{telemetry.lastWarning}</span>
-                    ) : telemetry.lastMeasureError ? (
+                    ) : telemetry.lastMeasureError && !TrimbleS5Driver.isFtNoResponseOrTimeout(telemetry.lastMeasureError) ? (
                       <span className="text-red-900 truncate">{telemetry.lastMeasureError}</span>
                     ) : remoteObserveMsg ? (
                       <span className={`truncate ${justCaughtPrism ? 'text-white' : 'text-emerald-950'}`}>
@@ -4042,72 +4043,76 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
                   設定
                 </span>
               </button>
-              <button
-                type="button"
-                aria-pressed={telemetry.tracklight}
-                onClick={() => {
-                  onUiClick?.();
-                  onToggleTracklight();
-                }}
-                className={`flex flex-col items-center justify-center gap-0.5 border shrink-0 transition-colors ${
-                  isTabletRemote ? 'w-24 h-14 rounded-xl' : 'w-12 h-10 rounded-lg'
-                } ${
-                  telemetry.tracklight
-                    ? 'bg-emerald-100 border-emerald-600 text-emerald-950'
-                    : 'bg-slate-50 hover:bg-amber-50 border-slate-300 text-slate-700'
-                }`}
-              >
-                <DockIconTracklight className={isTabletRemote ? 'w-4 h-4' : 'w-3 h-3'} />
-                <span
-                  className={`font-extrabold leading-none whitespace-nowrap ${
-                    isTabletRemote ? 'text-[11px]' : 'text-[8px]'
-                  }`}
-                >
-                  ガイド
-                </span>
-                <span
-                  className={`font-mono font-black leading-none ${
-                    isTabletRemote ? 'text-[10px]' : 'text-[7.5px]'
+              {(telemetry.edmMode === 'STD' || telemetry.edmMode === 'FSTD') && (
+                <button
+                  type="button"
+                  aria-pressed={telemetry.tracklight}
+                  onClick={() => {
+                    onUiClick?.();
+                    onToggleTracklight();
+                  }}
+                  className={`flex flex-col items-center justify-center gap-0.5 border shrink-0 transition-colors ${
+                    isTabletRemote ? 'w-24 h-14 rounded-xl' : 'w-12 h-10 rounded-lg'
                   } ${
-                    telemetry.tracklight ? 'text-emerald-700' : 'text-slate-500'
+                    telemetry.tracklight
+                      ? 'bg-emerald-100 border-emerald-600 text-emerald-950'
+                      : 'bg-slate-50 hover:bg-amber-50 border-slate-300 text-slate-700'
                   }`}
                 >
-                  {telemetry.tracklight ? 'ON' : 'OFF'}
-                </span>
-              </button>
-              <button
-                type="button"
-                aria-pressed={telemetry.laserPointer}
-                onClick={() => {
-                  onUiClick?.();
-                  onToggleLaserPointer();
-                }}
-                className={`flex flex-col items-center justify-center gap-0.5 border shrink-0 transition-colors ${
-                  isTabletRemote ? 'w-24 h-14 rounded-xl' : 'w-12 h-10 rounded-lg'
-                } ${
-                  telemetry.laserPointer
-                    ? 'bg-red-100 border-red-600 text-red-950'
-                    : 'bg-slate-50 hover:bg-amber-50 border-slate-300 text-slate-700'
-                }`}
-              >
-                <DockIconLaser className={isTabletRemote ? 'w-4 h-4' : 'w-3 h-3'} />
-                <span
-                  className={`font-extrabold leading-none whitespace-nowrap ${
-                    isTabletRemote ? 'text-[11px]' : 'text-[8px]'
-                  }`}
-                >
-                  レーザー
-                </span>
-                <span
-                  className={`font-mono font-black leading-none ${
-                    isTabletRemote ? 'text-[10px]' : 'text-[7.5px]'
+                  <DockIconTracklight className={isTabletRemote ? 'w-4 h-4' : 'w-3 h-3'} />
+                  <span
+                    className={`font-extrabold leading-none whitespace-nowrap ${
+                      isTabletRemote ? 'text-[11px]' : 'text-[8px]'
+                    }`}
+                  >
+                    ガイド
+                  </span>
+                  <span
+                    className={`font-mono font-black leading-none ${
+                      isTabletRemote ? 'text-[10px]' : 'text-[7.5px]'
+                    } ${
+                      telemetry.tracklight ? 'text-emerald-700' : 'text-slate-500'
+                    }`}
+                  >
+                    {telemetry.tracklight ? 'ON' : 'OFF'}
+                  </span>
+                </button>
+              )}
+              {telemetry.edmMode === 'DR' && (
+                <button
+                  type="button"
+                  aria-pressed={telemetry.laserPointer}
+                  onClick={() => {
+                    onUiClick?.();
+                    onToggleLaserPointer();
+                  }}
+                  className={`flex flex-col items-center justify-center gap-0.5 border shrink-0 transition-colors ${
+                    isTabletRemote ? 'w-24 h-14 rounded-xl' : 'w-12 h-10 rounded-lg'
                   } ${
-                    telemetry.laserPointer ? 'text-red-700' : 'text-slate-500'
+                    telemetry.laserPointer
+                      ? 'bg-red-100 border-red-600 text-red-950'
+                      : 'bg-slate-50 hover:bg-amber-50 border-slate-300 text-slate-700'
                   }`}
                 >
-                  {telemetry.laserPointer ? 'ON' : 'OFF'}
-                </span>
-              </button>
+                  <DockIconLaser className={isTabletRemote ? 'w-4 h-4' : 'w-3 h-3'} />
+                  <span
+                    className={`font-extrabold leading-none whitespace-nowrap ${
+                      isTabletRemote ? 'text-[11px]' : 'text-[8px]'
+                    }`}
+                  >
+                    レーザー
+                  </span>
+                  <span
+                    className={`font-mono font-black leading-none ${
+                      isTabletRemote ? 'text-[10px]' : 'text-[7.5px]'
+                    } ${
+                      telemetry.laserPointer ? 'text-red-700' : 'text-slate-500'
+                    }`}
+                  >
+                    {telemetry.laserPointer ? 'ON' : 'OFF'}
+                  </span>
+                </button>
+              )}
               {telemetry.isMeasuring ? (
                 <button
                   type="button"

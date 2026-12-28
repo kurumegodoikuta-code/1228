@@ -1564,7 +1564,8 @@ export const StakeoutPanel: React.FC<StakeoutPanelProps> = ({
         } else if (
           meas.lastMeasureError &&
           !meas.lastMeasureError.includes('中止') &&
-          !meas.lastMeasureError.includes('停止')
+          !meas.lastMeasureError.includes('停止') &&
+          !/タイムアウト|timeout|応答しませんでした|応答なし|10500.*応答/i.test(meas.lastMeasureError)
         ) {
           setSlewNoticeIsError(true);
           setSlewNotice(`測距待機: ${meas.lastMeasureError}`);
@@ -1607,7 +1608,8 @@ export const StakeoutPanel: React.FC<StakeoutPanelProps> = ({
           !ok &&
           meas.lastMeasureError &&
           !meas.lastMeasureError.includes('中止') &&
-          !meas.lastMeasureError.includes('停止')
+          !meas.lastMeasureError.includes('停止') &&
+          !/タイムアウト|timeout|応答しませんでした|応答なし|10500.*応答/i.test(meas.lastMeasureError)
         ) {
           setSlewNoticeIsError(true);
           setSlewNotice(`測距待機: ${meas.lastMeasureError}`);
@@ -3325,7 +3327,10 @@ export const StakeoutPanel: React.FC<StakeoutPanelProps> = ({
                     meas.trackingMode === 'MANUAL';
                   if (!recordStakeSnapshot(meas, true)) {
                     const err = meas.lastMeasureError || '有効な距離を取得できませんでした';
-                    if (err.includes('停止')) {
+                    if (
+                      err.includes('停止') ||
+                      /タイムアウト|timeout|応答しませんでした|応答なし|10500.*応答/i.test(err)
+                    ) {
                       setSlewNoticeIsError(false);
                       setSlewNotice(null);
                     } else {

@@ -68,11 +68,13 @@ export const TieDistancePanel: React.FC<TieDistancePanelProps> = ({
     setObsError(null);
     const meas = await onMeasureSingle();
     if (meas.lastMeasureError) {
-      setObsError(
-        meas.lastMeasureError.includes('中止')
-          ? meas.lastMeasureError
-          : `測距エラー: ${meas.lastMeasureError}`
-      );
+      if (!/タイムアウト|timeout|応答しませんでした|応答なし|10500.*応答/i.test(meas.lastMeasureError)) {
+        setObsError(
+          meas.lastMeasureError.includes('中止')
+            ? meas.lastMeasureError
+            : `測距エラー: ${meas.lastMeasureError}`
+        );
+      }
       return;
     }
     const useStationFrame = mode === 'from_station' || isStationReady;

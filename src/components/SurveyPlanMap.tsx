@@ -68,7 +68,7 @@ import {
 import {isCadDrawingLine} from '../utils/cadExchange';
 import {calcAzimuthAndDist, formatDMS, normalizeRad} from '../utils/surveyMath';
 import {applyRule, fmtArea, fmtCoord, fmtDist, fmtHeight, getActiveCalc} from '../utils/rounding';
-import {hasPointElevation, isVerifyBacksightPoint} from '../utils/pointVisibility';
+import {hasPointElevation, isHashNamedPoint, isVerifyBacksightPoint} from '../utils/pointVisibility';
 import {buildStationGroups} from '../utils/stationGroups';
 import {
   latLonToPlaneRect,
@@ -453,6 +453,7 @@ interface SurveyPlanMapProps {
   onUnlinkPointPhotos?: (pt: SurveyPoint) => void;
   onToggleExpand?: () => void;
   onSelectPoint: (pt: SurveyPoint) => void;
+  onEditObservationPoint?: (pt: SurveyPoint, obs?: RawObservation) => void;
   onMoveSimPrism: (x: number, y: number) => void;
   onAddLine?: (line: Omit<SurveyLine, 'id'>) => void;
   onUpdateLine?: (lineId: string, patch: Partial<SurveyLine>) => void;
@@ -623,6 +624,7 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = React.memo(({
   onUnlinkPointPhotos,
   onToggleExpand,
   onSelectPoint,
+  onEditObservationPoint,
   onMoveSimPrism,
   onAddLine,
   onUpdateLine,
@@ -929,6 +931,25 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = React.memo(({
     document.addEventListener('pointerdown', handleOutside, true);
     return () => document.removeEventListener('pointerdown', handleOutside, true);
   }, [showStationMenu]);
+  const [preservePointColors, setPreservePointColors] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return localStorage.getItem('s5_map_preserve_point_colors') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const togglePreservePointColors = () => {
+    setPreservePointColors((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('s5_map_preserve_point_colors', next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
   const stationCfgStorageKey = jobId ? `s5_map_station_cfg_v1_${jobId}` : null;
   const [stationFilterEnabled, setStationFilterEnabled] = useState<boolean>(() => {
     if (!stationCfgStorageKey || typeof window === 'undefined') return false;
@@ -2147,6 +2168,23 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = React.memo(({
               }`}
             >
               {allRaysOn ? '放射線全消' : '放射線全表示'}
+            </button>
+            <button
+              type="button"
+              onClick={togglePreservePointColors}
+              aria-pressed={preservePointColors}
+              title={
+                preservePointColors
+                  ? '器械点別の色分け表示に戻す'
+                  : '色を変えずに通常色で表示する'
+              }
+              className={`h-5.5 px-1.5 rounded border text-[9.5px] font-extrabold whitespace-nowrap ${
+                preservePointColors
+                  ? 'bg-slate-800 border-slate-900 text-white'
+                  : 'bg-slate-50 border-slate-300 text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              {preservePointColors ? '通常色' : '色分けON'}
             </button>
             {compact && (
               <button
@@ -3823,11 +3861,13 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = React.memo(({
             ? baseSize + 1.5
             : baseSize;
         const fontWeight = 700;
-        const overrideColor = pointColorOverrides?.[pt.id];
+        const isHashPt = isHashNamedPoint(pt);
+        const overrideColor =
+          preservePointColors || isHashPt ? undefined : pointColorOverrides?.[pt.id];
         const isPicked = Boolean(pickedBadge);
         const fill = isSelected || isPicked
           ? pickedBadge?.color || '#2563EB'
-          : (showStakedStatus && pt.staked) || isVerifyBs
+          : (showStakedStatus && pt.staked) || (isVerifyBs && !isHashPt && !preservePointColors)
           ? '#047857'
           : isStakeoutTarget
           ? '#C2410C'
@@ -4275,6 +4315,7 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = React.memo(({
     highlightResectionIds,
     pickedPointBadges,
     pointColorOverrides,
+    preservePointColors,
     planeTableOnly,
     gisKnownPointMode,
     station.stationName,
@@ -5641,10 +5682,13 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = React.memo(({
               )}
 
               {(() => {
+                const isHashPt = isHashNamedPoint(pt);
                 const pickedColor = pickedPointBadges?.[pt.id]?.color;
                 const isPickedOrSelected = isSelected || Boolean(pickedPointBadges?.[pt.id]);
                 const overrideColor = isPickedOrSelected
                   ? pickedColor || '#2563EB'
+                  : preservePointColors || isHashPt
+                  ? undefined
                   : pointColorOverrides?.[pt.id];
                 if (isStation) {
                   return (
@@ -5698,7 +5742,7 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = React.memo(({
                     </g>
                   );
                 }
-                if (isVerifyBs) {
+                if (isVerifyBs && !isHashPt && !preservePointColors) {
                   return (
                     <g>
                       <polygon
@@ -5927,6 +5971,7 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = React.memo(({
     photoCountMaps,
     pickedPointBadges,
     pointColorOverrides,
+    preservePointColors,
     cadObsMode,
     isPickModeActive,
     showStakedStatus,
@@ -9575,6 +9620,21 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = React.memo(({
                   >
                     <Check className="w-4 h-4 shrink-0" />
                     <span>{selectedPt.staked ? '測設済を解除' : '測設済にする'}</span>
+                  </button>
+                )}
+                {!planeTableOnly && !gisKnownPointMode && onEditObservationPoint && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const pt = selectedPt;
+                      const obs = selectedPtObs ?? undefined;
+                      setSelectedPtId(null);
+                      onEditObservationPoint(pt, obs);
+                    }}
+                    className="min-h-[36px] sm:min-h-[40px] px-2 sm:px-2.5 rounded-xl bg-[#FEF9C3] hover:bg-[#FEF08A] border border-[#CA8A04] text-slate-950 text-[11.5px] sm:text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    <Pencil className="w-4 h-4 shrink-0" />
+                    <span>編集 / メモ</span>
                   </button>
                 )}
                 {onOpenCameraForPoint && (
